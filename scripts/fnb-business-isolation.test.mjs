@@ -136,4 +136,41 @@ test('F&B report uses immutable business snapshots and revenue-based shared cost
   assert.equal(zeroRevenue.body.operatingExpenses, 0);
   assert.equal(zeroRevenue.body.allocatedSharedExpenses, 0);
   assert.equal(zeroRevenue.body.unallocatedSharedExpenses, 80);
+  // Cross-menu regression against a disposable database, not production.
+  const date = '2026-10-13';
+  const raw = await call('/erp/ingredients', 'POST', {name:'Tepung Audit',category:'Bahan Pokok',stockType:'Makanan',unit:'kg',stock:0,minStock:0.5,openingUnitCost:0});
+  assert.equal(raw.status, 201);
+  const archived = await call('/erp/ingredients', 'POST', {name:'Stok Arsip Audit',category:'Bahan Pokok',stockType:'Makanan',unit:'kg',stock:0,minStock:1,openingUnitCost:0});
+  assert.equal(archived.status, 201);
+  await pg.query('UPDATE erp_ingredients SET active=false WHERE id=$1',[archived.body.id]);
+  const stateBefore = await call('/erp/state');
+  const filtered = await call('/erp/ingredients?stockType=Makanan&lowStock=true');
+  assert.equal(stateBefore.body.lowStockCount, 1);
+  assert.equal(filtered.body.pagination.total, 1);
+  assert.equal(filtered.body.items[0].id, raw.body.id);
+
+  const bought = await call('/erp/purchases','POST',{date,supplierType:'Pasar',items:[{ingredientId:raw.body.id,quantity:2,totalCost:20000}]});
+  assert.equal(bought.status,201);
+  const prep = await call('/erp/preparations','POST',{name:'Adonan Audit',unit:'kg',yieldQty:1});
+  assert.equal(prep.status,201);
+  const make = () => call(`/erp/preparations/${prep.body.id}/batches`,'POST',{date,targetQty:1,actualQty:1});
+  assert.equal((await make()).status,400);
+  const recipe = await call(`/erp/preparations/${prep.body.id}/recipe`,'PUT',{items:[{ingredientId:raw.body.id,qtyRequired:1000,recipeUnit:'gram'}]});
+  assert.equal(recipe.status,200);
+  const batch = await make();
+  assert.equal(batch.status,201);
+  const bread = await call('/erp/products','POST',{name:'Roti Audit',businessType:'Makanan',sellingPrice:8000,needsRecipe:true});
+  assert.equal(bread.status,201);
+  const link = await call(`/erp/products/${bread.body.id}/preparations`,'PUT',{items:[{preparationId:prep.body.id,qtyRequired:0.25,recipeUnit:'kg'}]});
+  assert.equal(link.status,200);
+  const sold = await call('/erp/sales','POST',{date,items:[{productId:bread.body.id,quantity:2}]});
+  assert.equal(sold.status,201);
+  assert.equal(sold.body.totalRevenue,16000);
+  assert.equal(sold.body.totalCostOfGoodsSold,5000);
+  const finance = await call(`/erp/finance?startDate=${date}&endDate=${date}`);
+  assert.equal(finance.body.grossProfit,11000);
+  const stateAfter = await call('/erp/state');
+  assert.equal(stateAfter.body.ingredients.find(x=>x.id===raw.body.id).stock,1);
+  assert.equal(stateAfter.body.lowStockCount,0);
+
 });
