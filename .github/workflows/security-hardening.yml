@@ -6,6 +6,9 @@ on:
       - 'artifacts/api-server/src/**'
       - 'lib/db/migrations/0024_auth_rate_limit.sql'
       - 'vercel.json'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - '**/package.json'
       - 'scripts/audit-safe.test.mjs'
       - '.github/workflows/security-hardening.yml'
   workflow_dispatch:
