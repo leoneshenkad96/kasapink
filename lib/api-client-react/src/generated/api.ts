@@ -25,11 +25,11 @@ import type {
 } from '@tanstack/react-query';
 
 import type {
-  AdjustFinishedProductStockBody,
   ErpState,
   ErpStateUnavailable,
   Error,
   FinanceReport,
+  FinishedStockAdjustmentInput,
   FnbReport,
   GetFinanceReportParams,
   GetFnbReportParams,
@@ -978,7 +978,7 @@ export const getAdjustFinishedProductStockUrl = (productId: number,) => {
  * @summary Koreksi stok barang jadi berdasarkan saldo pembanding dan hasil hitung fisik
  */
 export const adjustFinishedProductStock = async (productId: number,
-    adjustFinishedProductStockBody: AdjustFinishedProductStockBody, options?: Parameters<typeof customFetch>[1]): Promise<Product> => {
+    finishedStockAdjustmentInput: FinishedStockAdjustmentInput, options?: Parameters<typeof customFetch>[1]): Promise<Product> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -999,7 +999,7 @@ return customFetch<Product>(getAdjustFinishedProductStockUrl(productId),
     ...options,
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
-    body: JSON.stringify(adjustFinishedProductStockBody)
+    body: JSON.stringify(finishedStockAdjustmentInput)
   }
 );}
 
@@ -1037,9 +1037,9 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
   return  { mutationFn, ...mutationOptions }}
 
     export type AdjustFinishedProductStockMutationResult = NonNullable<Awaited<ReturnType<typeof adjustFinishedProductStock>>>
-    export type AdjustFinishedProductStockMutationBody = BodyType<AdjustFinishedProductStockBody>
+    export type AdjustFinishedProductStockMutationBody = BodyType<FinishedStockAdjustmentInput>
     export type AdjustFinishedProductStockMutationError = ErrorType<void>
-    export type AdjustFinishedProductStockMutationVariables = {productId: number;data: BodyType<AdjustFinishedProductStockBody>}
+    export type AdjustFinishedProductStockMutationVariables = {productId: number;data: BodyType<FinishedStockAdjustmentInput>}
 
     /**
  * @summary Koreksi stok barang jadi berdasarkan saldo pembanding dan hasil hitung fisik

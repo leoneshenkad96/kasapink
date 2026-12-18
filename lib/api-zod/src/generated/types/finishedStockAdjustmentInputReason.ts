@@ -6,10 +6,10 @@
  * OpenAPI spec version: 0.1.0
  */
 
-export type AdjustFinishedProductStockBodyReason = typeof AdjustFinishedProductStockBodyReason[keyof typeof AdjustFinishedProductStockBodyReason];
+export type FinishedStockAdjustmentInputReason = typeof FinishedStockAdjustmentInputReason[keyof typeof FinishedStockAdjustmentInputReason];
 
 
-export const AdjustFinishedProductStockBodyReason = {
+export const FinishedStockAdjustmentInputReason = {
   opname: 'opname',
   restock: 'restock',
   entry_correction: 'entry_correction',

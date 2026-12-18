@@ -167,6 +167,22 @@ export interface ProductInput {
   autoRecipeIngredientId?: number;
 }
 
+export type FinishedStockAdjustmentInputReason = typeof FinishedStockAdjustmentInputReason[keyof typeof FinishedStockAdjustmentInputReason];
+
+
+export const FinishedStockAdjustmentInputReason = {
+  opname: 'opname',
+  restock: 'restock',
+  entry_correction: 'entry_correction',
+} as const;
+
+export interface FinishedStockAdjustmentInput {
+  expectedStock: number;
+  /** @minimum 0 */
+  countedStock: number;
+  reason: FinishedStockAdjustmentInputReason;
+}
+
 export type ProductUpdateBusinessType = typeof ProductUpdateBusinessType[keyof typeof ProductUpdateBusinessType];
 
 
@@ -644,22 +660,6 @@ export const ListProductsBusinessType = {
 export type ListProducts200 = {
   items: Product[];
   pagination: Pagination;
-};
-
-export type AdjustFinishedProductStockBodyReason = typeof AdjustFinishedProductStockBodyReason[keyof typeof AdjustFinishedProductStockBodyReason];
-
-
-export const AdjustFinishedProductStockBodyReason = {
-  opname: 'opname',
-  restock: 'restock',
-  entry_correction: 'entry_correction',
-} as const;
-
-export type AdjustFinishedProductStockBody = {
-  expectedStock: number;
-  /** @minimum 0 */
-  countedStock: number;
-  reason: AdjustFinishedProductStockBodyReason;
 };
 
 export type ListSalesParams = {

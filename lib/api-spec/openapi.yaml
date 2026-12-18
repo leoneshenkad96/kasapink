@@ -207,13 +207,7 @@ paths:
         required: true
         content:
           application/json:
-            schema:
-              type: object
-              required: [expectedStock, countedStock, reason]
-              properties:
-                expectedStock: { type: number, multipleOf: 0.001 }
-                countedStock: { type: number, minimum: 0, multipleOf: 0.001 }
-                reason: { type: string, enum: [opname, restock, entry_correction] }
+            schema: { $ref: "#/components/schemas/FinishedStockAdjustmentInput" }
       responses:
         "200":
           description: Product with corrected stock
@@ -645,6 +639,13 @@ components:
         averageCost: { type: number, minimum: 0, default: 0 }
         autoRecipeIngredientId: { type: integer, minimum: 1 }
       required: [name, sellingPrice, businessType]
+    FinishedStockAdjustmentInput:
+      type: object
+      required: [expectedStock, countedStock, reason]
+      properties:
+        expectedStock: { type: number, multipleOf: 0.001 }
+        countedStock: { type: number, minimum: 0, multipleOf: 0.001 }
+        reason: { type: string, enum: [opname, restock, entry_correction] }
     ProductUpdate:
       type: object
       properties:
