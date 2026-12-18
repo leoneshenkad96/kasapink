@@ -10,6 +10,7 @@ on:
       - 'pnpm-workspace.yaml'
       - '**/package.json'
       - 'scripts/audit-safe.test.mjs'
+      - 'scripts/demo-single-menu.mjs'
       - '.github/workflows/security-hardening.yml'
   workflow_dispatch:
 permissions:
@@ -36,5 +37,7 @@ jobs:
         run: pnpm test:auth
       - name: Verify frontend/API build
         run: pnpm build
+      - name: Verify isolated accounting and inventory safeguards
+        run: node scripts/demo-single-menu.mjs
       - name: Audit production dependencies
         run: pnpm audit --prod --audit-level high

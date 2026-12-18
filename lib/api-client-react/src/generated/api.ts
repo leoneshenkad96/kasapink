@@ -29,6 +29,7 @@ import type {
   ErpStateUnavailable,
   Error,
   FinanceReport,
+  FinishedStockAdjustmentInput,
   FnbReport,
   GetFinanceReportParams,
   GetFnbReportParams,
@@ -963,6 +964,95 @@ export const useUpdateProduct = <TError = ErrorType<unknown>,
         TContext
       > => {
       return useMutation(getUpdateProductMutationOptions(options), queryClient);
+    }
+
+export const getAdjustFinishedProductStockUrl = (productId: number,) => {
+
+
+
+
+  return `/api/erp/products/${productId}/stock-adjustments`
+}
+
+/**
+ * @summary Koreksi stok barang jadi berdasarkan saldo pembanding dan hasil hitung fisik
+ */
+export const adjustFinishedProductStock = async (productId: number,
+    finishedStockAdjustmentInput: FinishedStockAdjustmentInput, options?: Parameters<typeof customFetch>[1]): Promise<Product> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return customFetch<Product>(getAdjustFinishedProductStockUrl(productId),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(finishedStockAdjustmentInput)
+  }
+);}
+
+
+
+
+
+export const getAdjustFinishedProductStockMutationKey = () => ['adjustFinishedProductStock'] as const;
+
+export const getAdjustFinishedProductStockMutationOptions = <TError = ErrorType<void>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof adjustFinishedProductStock>>, TError,AdjustFinishedProductStockMutationVariables, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof adjustFinishedProductStock>>, TError,AdjustFinishedProductStockMutationVariables, TContext> => {
+
+const mutationKey = getAdjustFinishedProductStockMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof adjustFinishedProductStock>>, AdjustFinishedProductStockMutationVariables> = (props) => {
+          const {productId,data} = props ?? {};
+
+          return  adjustFinishedProductStock(productId,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type AdjustFinishedProductStockMutationResult = NonNullable<Awaited<ReturnType<typeof adjustFinishedProductStock>>>
+    export type AdjustFinishedProductStockMutationBody = BodyType<FinishedStockAdjustmentInput>
+    export type AdjustFinishedProductStockMutationError = ErrorType<void>
+    export type AdjustFinishedProductStockMutationVariables = {productId: number;data: BodyType<FinishedStockAdjustmentInput>}
+
+    /**
+ * @summary Koreksi stok barang jadi berdasarkan saldo pembanding dan hasil hitung fisik
+ */
+export const useAdjustFinishedProductStock = <TError = ErrorType<void>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof adjustFinishedProductStock>>, TError,AdjustFinishedProductStockMutationVariables, TContext>, request?: SecondParameter<typeof customFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof adjustFinishedProductStock>>,
+        TError,
+        AdjustFinishedProductStockMutationVariables,
+        TContext
+      > => {
+      return useMutation(getAdjustFinishedProductStockMutationOptions(options), queryClient);
     }
 
 export const getSaveProductRecipeUrl = (productId: number,) => {

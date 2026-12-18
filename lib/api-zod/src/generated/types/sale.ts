@@ -13,6 +13,11 @@ export interface Sale {
   totalRevenue: number;
   totalCostOfGoodsSold: number;
   grossProfit: number;
+  /**
+     * Baris penjualan dengan HPP historis yang belum terverifikasi.
+     * @minimum 0
+     */
+  unverifiedCostLines?: number;
   warnings?: string[];
   items: SaleLine[];
 }

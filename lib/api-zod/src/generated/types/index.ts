@@ -13,6 +13,8 @@ export * from './erpStateUnavailable';
 export * from './erpStateUnavailableStatus';
 export * from './error';
 export * from './financeReport';
+export * from './finishedStockAdjustmentInput';
+export * from './finishedStockAdjustmentInputReason';
 export * from './fnbReport';
 export * from './fnbReportExpensesItem';
 export * from './fnbReportExpensesItemBusinessType';

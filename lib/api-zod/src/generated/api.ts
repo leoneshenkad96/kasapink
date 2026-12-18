@@ -20,6 +20,12 @@ export const HealthCheckResponse = zod.object({
 /**
  * @summary Get the current ERP workspace data
  */
+export const getErpStateResponseRecentSalesItemUnverifiedCostLinesMin = 0;
+
+export const getErpStateResponseTodayUnverifiedCostLinesMin = 0;
+
+
+
 export const GetErpStateResponse = zod.object({
   "dataStatus": zod.enum(['ready']),
   "generatedAt": zod.coerce.date(),
@@ -73,6 +79,7 @@ export const GetErpStateResponse = zod.object({
   "totalRevenue": zod.number(),
   "totalCostOfGoodsSold": zod.number(),
   "grossProfit": zod.number(),
+  "unverifiedCostLines": zod.number().int().min(getErpStateResponseRecentSalesItemUnverifiedCostLinesMin).optional().describe('Baris penjualan dengan HPP historis yang belum terverifikasi.'),
   "warnings": zod.array(zod.string()).optional(),
   "items": zod.array(zod.object({
   "productId": zod.number().int(),
@@ -88,7 +95,8 @@ export const GetErpStateResponse = zod.object({
   "revenue": zod.number(),
   "costOfGoodsSold": zod.number(),
   "purchases": zod.number(),
-  "grossProfit": zod.number()
+  "grossProfit": zod.number(),
+  "unverifiedCostLines": zod.number().int().min(getErpStateResponseTodayUnverifiedCostLinesMin).optional().describe('Baris penjualan dengan HPP historis yang belum terverifikasi.')
 }),
   "lowStockCount": zod.number().int()
 })
@@ -102,6 +110,12 @@ export const GetFinanceReportQueryParams = zod.object({
   "endDate": zod.date()
 })
 
+export const getFinanceReportResponseUnverifiedCostLinesMin = 0;
+
+export const getFinanceReportResponseDaysItemUnverifiedCostLinesMin = 0;
+
+
+
 export const GetFinanceReportResponse = zod.object({
   "startDate": zod.coerce.date(),
   "endDate": zod.coerce.date(),
@@ -109,12 +123,14 @@ export const GetFinanceReportResponse = zod.object({
   "costOfGoodsSold": zod.number(),
   "purchases": zod.number(),
   "grossProfit": zod.number(),
+  "unverifiedCostLines": zod.number().int().min(getFinanceReportResponseUnverifiedCostLinesMin).optional().describe('Baris penjualan dengan HPP historis yang belum terverifikasi.'),
   "days": zod.array(zod.object({
   "date": zod.coerce.date(),
   "revenue": zod.number(),
   "costOfGoodsSold": zod.number(),
   "purchases": zod.number(),
-  "grossProfit": zod.number()
+  "grossProfit": zod.number(),
+  "unverifiedCostLines": zod.number().int().min(getFinanceReportResponseDaysItemUnverifiedCostLinesMin).optional().describe('Baris penjualan dengan HPP historis yang belum terverifikasi.')
 }))
 })
 
@@ -364,6 +380,37 @@ export const UpdateProductResponse = zod.object({
 
 
 /**
+ * @summary Koreksi stok barang jadi berdasarkan saldo pembanding dan hasil hitung fisik
+ */
+export const AdjustFinishedProductStockParams = zod.object({
+  "productId": zod.coerce.number().int()
+})
+
+export const adjustFinishedProductStockBodyExpectedStockMultipleOf = 0.001;
+
+export const adjustFinishedProductStockBodyCountedStockMin = 0;
+export const adjustFinishedProductStockBodyCountedStockMultipleOf = 0.001;
+
+
+
+export const AdjustFinishedProductStockBody = zod.object({
+  "expectedStock": zod.number().multipleOf(adjustFinishedProductStockBodyExpectedStockMultipleOf),
+  "countedStock": zod.number().min(adjustFinishedProductStockBodyCountedStockMin).multipleOf(adjustFinishedProductStockBodyCountedStockMultipleOf),
+  "reason": zod.enum(['opname', 'restock', 'entry_correction'])
+})
+
+export const AdjustFinishedProductStockResponse = zod.object({
+  "id": zod.number().int(),
+  "name": zod.string(),
+  "sellingPrice": zod.number(),
+  "businessType": zod.enum(['Makanan', 'Parfum']),
+  "needsRecipe": zod.boolean(),
+  "stock": zod.number(),
+  "averageCost": zod.number()
+})
+
+
+/**
  * @summary Replace a product recipe
  */
 export const SaveProductRecipeParams = zod.object({
@@ -457,6 +504,10 @@ export const ListSalesQueryParams = zod.object({
   "offset": zod.coerce.number().int().min(listSalesQueryOffsetMin).default(listSalesQueryOffsetDefault)
 })
 
+export const listSalesResponseItemsItemUnverifiedCostLinesMin = 0;
+
+
+
 export const ListSalesResponse = zod.object({
   "items": zod.array(zod.object({
   "id": zod.number().int(),
@@ -464,6 +515,7 @@ export const ListSalesResponse = zod.object({
   "totalRevenue": zod.number(),
   "totalCostOfGoodsSold": zod.number(),
   "grossProfit": zod.number(),
+  "unverifiedCostLines": zod.number().int().min(listSalesResponseItemsItemUnverifiedCostLinesMin).optional().describe('Baris penjualan dengan HPP historis yang belum terverifikasi.'),
   "warnings": zod.array(zod.string()).optional(),
   "items": zod.array(zod.object({
   "productId": zod.number().int(),
@@ -498,12 +550,17 @@ export const RecordSaleBody = zod.object({
 })).min(1)
 })
 
+export const recordSaleResponseUnverifiedCostLinesMin = 0;
+
+
+
 export const RecordSaleResponse = zod.object({
   "id": zod.number().int(),
   "date": zod.coerce.date(),
   "totalRevenue": zod.number(),
   "totalCostOfGoodsSold": zod.number(),
   "grossProfit": zod.number(),
+  "unverifiedCostLines": zod.number().int().min(recordSaleResponseUnverifiedCostLinesMin).optional().describe('Baris penjualan dengan HPP historis yang belum terverifikasi.'),
   "warnings": zod.array(zod.string()).optional(),
   "items": zod.array(zod.object({
   "productId": zod.number().int(),
@@ -590,6 +647,10 @@ export const GetFnbReportQueryParams = zod.object({
   "endDate": zod.date()
 })
 
+export const getFnbReportResponseUnverifiedCostLinesMin = 0;
+
+
+
 export const GetFnbReportResponse = zod.object({
   "startDate": zod.coerce.date(),
   "endDate": zod.coerce.date(),
@@ -606,6 +667,7 @@ export const GetFnbReportResponse = zod.object({
   "sharedExpenseAllocationRate": zod.number().describe('Percentage of period revenue attributable to F&B.'),
   "unallocatedSharedExpenses": zod.number().describe('Shared expenses left unallocated when period revenue is zero.'),
   "netProfit": zod.number(),
+  "unverifiedCostLines": zod.number().int().min(getFnbReportResponseUnverifiedCostLinesMin).optional().describe('Baris penjualan dengan HPP historis yang belum terverifikasi.'),
   "wasteCount": zod.number().int(),
   "varianceValuationBasis": zod.enum(['transaction_time']).describe('Variance uses costs captured when sales and stock movements occurred.'),
   "snapshotCoverage": zod.number().describe('Percentage of F&B sale lines with complete immutable recipe snapshots.'),
@@ -945,12 +1007,17 @@ export const LegacyRecordSaleBody = zod.object({
 })).min(1)
 })
 
+export const legacyRecordSaleResponseUnverifiedCostLinesMin = 0;
+
+
+
 export const LegacyRecordSaleResponse = zod.object({
   "id": zod.number().int(),
   "date": zod.coerce.date(),
   "totalRevenue": zod.number(),
   "totalCostOfGoodsSold": zod.number(),
   "grossProfit": zod.number(),
+  "unverifiedCostLines": zod.number().int().min(legacyRecordSaleResponseUnverifiedCostLinesMin).optional().describe('Baris penjualan dengan HPP historis yang belum terverifikasi.'),
   "warnings": zod.array(zod.string()).optional(),
   "items": zod.array(zod.object({
   "productId": zod.number().int(),
@@ -1037,6 +1104,12 @@ export const LegacyGetFinanceReportQueryParams = zod.object({
   "endDate": zod.date()
 })
 
+export const legacyGetFinanceReportResponseUnverifiedCostLinesMin = 0;
+
+export const legacyGetFinanceReportResponseDaysItemUnverifiedCostLinesMin = 0;
+
+
+
 export const LegacyGetFinanceReportResponse = zod.object({
   "startDate": zod.coerce.date(),
   "endDate": zod.coerce.date(),
@@ -1044,12 +1117,14 @@ export const LegacyGetFinanceReportResponse = zod.object({
   "costOfGoodsSold": zod.number(),
   "purchases": zod.number(),
   "grossProfit": zod.number(),
+  "unverifiedCostLines": zod.number().int().min(legacyGetFinanceReportResponseUnverifiedCostLinesMin).optional().describe('Baris penjualan dengan HPP historis yang belum terverifikasi.'),
   "days": zod.array(zod.object({
   "date": zod.coerce.date(),
   "revenue": zod.number(),
   "costOfGoodsSold": zod.number(),
   "purchases": zod.number(),
-  "grossProfit": zod.number()
+  "grossProfit": zod.number(),
+  "unverifiedCostLines": zod.number().int().min(legacyGetFinanceReportResponseDaysItemUnverifiedCostLinesMin).optional().describe('Baris penjualan dengan HPP historis yang belum terverifikasi.')
 }))
 })
 

@@ -48,6 +48,7 @@ import { checkRole, requireOperationalRole, verifyToken, type AuthRequest } from
 import { auditRequestSummary, auditSnapshot, auditReason } from "../lib/safe-audit";
 import { isAllowedBusinessDate, wibDateKey } from "../lib/business-date";
 import { preparationComponentCost } from "../lib/costing";
+import { historicalProductMode } from "../lib/sale-stock-history";
 import { movingAverageAfterReceipt } from "../lib/moving-average";
 import { normalizeComputedQuantity, validStoredQuantity } from "../lib/quantity";
 import { toCsv, toExcelHtml, toPdf, type ReportTable } from "../lib/report-export";
@@ -74,7 +75,7 @@ router.use((req, res, next) => {
       details,
       beforeData: auditSnapshot(res.locals.auditBefore),
       afterData: auditSnapshot(res.locals.auditAfter),
-      reason: auditReason(req.headers["x-audit-reason"]),
+      reason: auditReason(res.locals.auditReason ?? req.headers["x-audit-reason"]),
     }).catch((error: unknown) => req.log?.warn({ err: error }, "ERP audit log write failed"));
   });
   next();
@@ -309,7 +310,7 @@ function dateRange(startDate: string, endDate: string): string[] {
 
 async function financeReport(startDate: string, endDate: string) {
   const dates = dateRange(startDate, endDate);
-  const [sales, purchases] = await Promise.all([
+  const [sales, purchases, costInputs] = await Promise.all([
     db
       .select({
         date: salesTable.date,
@@ -322,10 +323,13 @@ async function financeReport(startDate: string, endDate: string) {
       .select({ date: purchasesTable.date, total: purchasesTable.totalCost })
       .from(purchasesTable)
       .where(and(gte(purchasesTable.date, startDate), lte(purchasesTable.date, endDate))),
+    db.select({ date: salesTable.date, cogs: salesDetailsTable.costOfGoodsSold, snapshot: salesDetailsTable.costingSnapshot })
+      .from(salesDetailsTable).innerJoin(salesTable, eq(salesTable.id, salesDetailsTable.salesId))
+      .where(and(gte(salesTable.date, startDate), lte(salesTable.date, endDate))),
   ]);
 
   const byDate = new Map(
-    dates.map((date) => [date, { date, revenue: 0, costOfGoodsSold: 0, purchases: 0, grossProfit: 0 }]),
+    dates.map((date) => [date, { date, revenue: 0, costOfGoodsSold: 0, purchases: 0, grossProfit: 0, unverifiedCostLines: 0 }]),
   );
   for (const row of sales) {
     const day = byDate.get(row.date);
@@ -337,6 +341,10 @@ async function financeReport(startDate: string, endDate: string) {
   for (const row of purchases) {
     const day = byDate.get(row.date);
     if (day) day.purchases += number(row.total);
+  }
+  for (const line of costInputs) {
+    const day = byDate.get(line.date);
+    if (day && unverifiedBookedCost(line.snapshot, number(line.cogs))) day.unverifiedCostLines++;
   }
   const days = [...byDate.values()].map((day) => ({
     ...day,
@@ -353,6 +361,7 @@ async function financeReport(startDate: string, endDate: string) {
     costOfGoodsSold: roundMoney(days.reduce((sum, day) => sum + day.costOfGoodsSold, 0)),
     purchases: roundMoney(days.reduce((sum, day) => sum + day.purchases, 0)),
     grossProfit: roundMoney(days.reduce((sum, day) => sum + day.grossProfit, 0)),
+    unverifiedCostLines: days.reduce((sum, day) => sum + day.unverifiedCostLines, 0),
     days,
   };
 }
@@ -463,6 +472,7 @@ router.get(
         totalRevenue,
         totalCostOfGoodsSold,
         grossProfit: roundMoney(totalRevenue - totalCostOfGoodsSold),
+        unverifiedCostLines: saleLines!.filter(line=>line.salesId===sale.id&&unverifiedBookedCost(line.costingSnapshot,number(line.costOfGoodsSold))).length,
         items: saleLines!
           .filter((line) => line.salesId === sale.id)
           .map((line) => ({
@@ -501,11 +511,12 @@ router.get(
         ...purchase,
         date: dateKey(purchase.date),
       })),
-      recentSales: validated.recentSales.map((sale) => ({
+      recentSales: validated.recentSales.map((sale, i) => ({
         ...sale,
+        unverifiedCostLines: data.recentSales[i]?.unverifiedCostLines ?? 0,
         date: dateKey(sale.date),
       })),
-      today: { ...validated.today, date: dateKey(validated.today.date) },
+      today: { ...validated.today, date: dateKey(validated.today.date), unverifiedCostLines: data.today.unverifiedCostLines },
     });
   }),
 );
@@ -521,7 +532,8 @@ router.get(
       ...validated,
       startDate: dateKey(validated.startDate),
       endDate: dateKey(validated.endDate),
-      days: validated.days.map((day) => ({ ...day, date: dateKey(day.date) })),
+      unverifiedCostLines: data.unverifiedCostLines,
+      days: validated.days.map((day, i) => ({ ...day, date: dateKey(day.date), unverifiedCostLines: data.days[i]?.unverifiedCostLines ?? 0 })),
     });
   }),
 );
@@ -667,12 +679,12 @@ router.get(
       };
     } else {
       const report = await financeReport(startDate, endDate);
-      table = { title: "Laporan Keuangan", subtitle: `Periode ${startDate} sampai ${endDate} (WIB)`, orientation: "portrait", note: "Laba kotor = penjualan dikurangi HPP produk terjual. Belanja bahan bukan pengurang tambahan laba kotor. Laba kotor belum termasuk biaya operasional, waste, dan selisih persediaan.", columns: ["Tanggal", "Penjualan", "HPP", "Belanja", "Laba kotor"], decimalColumns: ["Penjualan", "HPP", "Belanja", "Laba kotor"], summary: [
+      table = { title: "Laporan Keuangan", subtitle: `Periode ${startDate} sampai ${endDate} (WIB)`, orientation: "portrait", note: report.unverifiedCostLines ? "Laba kotor ditahan karena ada HPP historis yang belum terverifikasi. Nilai HPP yang dicetak adalah nilai tercatat, bukan biaya final." : "Laba kotor = penjualan dikurangi HPP produk terjual. Belanja bahan bukan pengurang tambahan laba kotor. Laba kotor belum termasuk biaya operasional, waste, dan selisih persediaan.", columns: ["Tanggal", "Penjualan", "HPP", "Belanja", "Laba kotor"], decimalColumns: ["Penjualan", "HPP", "Belanja", "Laba kotor"], summary: [
         { label: "Penjualan", value: formatRupiah(report.revenue) },
         { label: "HPP", value: formatRupiah(report.costOfGoodsSold) },
         { label: "Belanja", value: formatRupiah(report.purchases) },
-        { label: "Laba kotor", value: formatRupiah(report.grossProfit) },
-      ], rows: report.days.map((day) => [day.date, day.revenue, day.costOfGoodsSold, day.purchases, day.grossProfit]) };
+        { label: "Laba kotor", value: report.unverifiedCostLines ? "Belum valid" : formatRupiah(report.grossProfit) },
+      ], rows: report.days.map((day) => [day.date, day.revenue, day.costOfGoodsSold, day.purchases, day.unverifiedCostLines ? "Belum valid" : day.grossProfit]) };
     }
     const stamp = `${type}-${startDate}-${endDate}`;
     if (format === "pdf") {
@@ -970,7 +982,7 @@ router.patch(
       body.data.stock ?? 0,
       body.data.averageCost ?? 0,
     ], res)) return;
-    if (body.data.stock !== undefined) checkedInputQuantity(body.data.stock, "Stok produk", { allowNegative: false });
+    if (body.data.stock !== undefined) throw new HttpError("Stok tidak bisa diubah dari form edit produk. Gunakan Koreksi stok barang jadi.", 409);
     const update: {
       name?: string;
       sellingPrice?: string;
@@ -983,14 +995,48 @@ router.patch(
     if (body.data.sellingPrice !== undefined) update.sellingPrice = String(body.data.sellingPrice);
     if (body.data.businessType !== undefined) update.businessType = body.data.businessType;
     if (body.data.needsRecipe !== undefined) update.needsRecipe = body.data.needsRecipe;
-    if (body.data.stock !== undefined) update.stock = String(body.data.stock);
     if (body.data.averageCost !== undefined) update.averageCost = String(body.data.averageCost);
-    const [row] = await db
-      .update(productsTable)
-      .set(update)
-      .where(eq(productsTable.id, params.data.productId))
-      .returning();
-    if (!row) throw new HttpError("Produk tidak ditemukan.", 404);
+    const row = await db.transaction(async tx => {
+      const [current] = await tx.select().from(productsTable).where(eq(productsTable.id, params.data.productId)).for("update");
+      if (!current) throw new HttpError("Produk tidak ditemukan.", 404);
+      if (update.needsRecipe !== undefined && update.needsRecipe !== current.needsRecipe && number(current.stock) !== 0) {
+        throw new HttpError("Jenis produk tidak bisa diubah selama saldo barang jadi masih ada. Cocokkan stok fisik dahulu.", 409);
+      }
+      if ((update.needsRecipe ?? current.needsRecipe) && (update.needsRecipe === true || update.averageCost !== undefined)) update.averageCost = "0";
+      const [updated] = await tx.update(productsTable).set(update).where(eq(productsTable.id, current.id)).returning();
+      res.locals.auditBefore = { id: current.id, stock: current.stock, averageCost: current.averageCost, needsRecipe: current.needsRecipe };
+      res.locals.auditAfter = { id: updated.id, stock: updated.stock, averageCost: updated.averageCost, needsRecipe: updated.needsRecipe };
+      return updated;
+    });
+    res.json(UpdateProductResponse.parse(asProduct(row)));
+  }),
+);
+
+router.post(
+  "/erp/products/:productId/stock-adjustments",
+  safe(async (req, res) => {
+    const params = UpdateProductParams.safeParse(req.params);
+    if (!params.success) return invalid(res, params.error.message);
+    const input = recordBody(req.body);
+    if (!input || typeof input.expectedStock !== "number" || typeof input.countedStock !== "number") {
+      return invalid(res, "Saldo awal pembanding dan stok fisik wajib berupa angka.");
+    }
+    const expectedStock = checkedInputQuantity(input.expectedStock, "Saldo awal pembanding", { allowNegative: true });
+    const countedStock = checkedInputQuantity(input.countedStock, "Stok fisik barang jadi", { allowNegative: false });
+    const reason = typeof input.reason === "string" ? input.reason : "";
+    if (!["opname", "restock", "entry_correction"].includes(reason)) return invalid(res, "Pilih alasan koreksi stok.");
+    const row = await db.transaction(async tx => {
+      const [current] = await tx.select().from(productsTable).where(eq(productsTable.id, params.data.productId)).for("update");
+      if (!current) throw new HttpError("Produk tidak ditemukan.", 404);
+      if (current.needsRecipe) throw new HttpError("Produk olahan memakai stok bahan dan prep, bukan stok barang jadi.", 409);
+      if (number(current.stock) !== expectedStock) throw new HttpError("Stok berubah sejak form dibuka. Tutup dan buka ulang koreksi, lalu cocokkan stok fisik.", 409);
+      if (countedStock === expectedStock) throw new HttpError("Tidak ada selisih untuk dikoreksi.", 400);
+      const [updated] = await tx.update(productsTable).set({ stock: String(countedStock) }).where(eq(productsTable.id, current.id)).returning();
+      res.locals.auditBefore = { id: current.id, stock: current.stock };
+      res.locals.auditAfter = { id: updated.id, stock: updated.stock, quantityDelta: countedStock - expectedStock };
+      res.locals.auditReason = reason;
+      return updated;
+    });
     res.json(UpdateProductResponse.parse(asProduct(row)));
   }),
 );
@@ -1342,6 +1388,8 @@ type CostingSnapshot = {
   version?: number;
   capturedAt?: string;
   valuationBasis?: string;
+  productMode?: "finished" | "recipe";
+  productAverageCost?: number;
   ingredients?: CostingSnapshotIngredient[];
   preparations?: CostingSnapshotPreparation[];
 };
@@ -1356,6 +1404,17 @@ function parseCostingSnapshot(value: string | null): CostingSnapshot | null {
   } catch {
     return null;
   }
+}
+
+function unverifiedBookedCost(value: string | null, cogs: number): boolean {
+  const snap = parseCostingSnapshot(value);
+  if (!snap || cogs <= 0) return true;
+  const mode = historicalProductMode(snap,cogs);
+  if (!mode) return true;
+  if (mode === "finished") return number(snap.productAverageCost) <= 0;
+  return (!snap.ingredients!.some(item => !isOperationalIngredient(item.category ?? "")) && !snap.preparations!.length)
+    || snap.ingredients!.some(item => !isOperationalIngredient(item.category ?? "") && number(item.averageCost) <= 0)
+    || snap.preparations!.some(item => number(item.averageCost) <= 0 || !item.components?.length);
 }
 
 function parseWasteBody(input: unknown): ValidationResult<WasteBodyData> {
@@ -1465,9 +1524,9 @@ router.get("/erp/fnb-report", safe(async (req, res) => {
   const ingredientById = new Map(ingredients.map((x) => [x.id, x]));
   const prepById = new Map(preps.map((x) => [x.id, x]));
   const fnbWaste = waste.filter((row) => row.preparationId != null || (row.ingredientId != null && ingredientById.get(row.ingredientId)?.stockType === "Makanan"));
-  const menuMap = new Map<number, { productId: number; productName: string; quantity: number; revenue: number; recordedCogs: number }>();
+  const menuMap = new Map<number, { productId: number; productName: string; quantity: number; revenue: number; recordedCogs: number; unverifiedCostLines: number }>();
   for (const line of details) {
-    const row = menuMap.get(line.productId) ?? { productId: line.productId, productName: line.productName, quantity: 0, revenue: 0, recordedCogs: 0 };
+    const row = menuMap.get(line.productId) ?? { productId: line.productId, productName: line.productName, quantity: 0, revenue: 0, recordedCogs: 0, unverifiedCostLines: 0 };
     // This is booked COGS captured when the sale was recorded. It is not an
     // independent physical-inventory measurement and must not be presented as
     // an "actual vs theoretical" variance.
@@ -1594,6 +1653,7 @@ router.get("/erp/fnb-report", safe(async (req, res) => {
     wasteCost, grossProfit, operatingExpenses: expenseTotal, directExpenses, sharedExpenses, allocatedSharedExpenses,
     sharedExpenseAllocationRate: roundMoney(sharedExpenseAllocationRate * 100), unallocatedSharedExpenses,
     netProfit: roundMoney(grossProfit - expenseTotal - wasteCost),
+    unverifiedCostLines: details.filter(line => unverifiedBookedCost(line.costingSnapshot, number(line.costOfGoodsSold))).length,
     wasteCount: fnbWaste.length,
     varianceValuationBasis: "transaction_time",
     snapshotCoverage: details.length > 0 ? roundMoney(Math.max(0, details.length - incompleteSnapshotLines) / details.length * 100) : 100,
@@ -1798,14 +1858,19 @@ router.delete(
         .where(eq(salesDetailsTable.salesId, idNum));
       const auditBefore = { sale, details };
 
+      if (!details.length) throw new HttpError("Detail penjualan historis tidak lengkap. Batalkan melalui rekonsiliasi manual.", 409);
       for (const line of details) {
+        const mode = historicalProductMode(parseCostingSnapshot(line.costingSnapshot), number(line.costOfGoodsSold));
+        if (!mode) throw new HttpError(`Cara pemotongan stok lama untuk ${line.productName} tidak bisa dipastikan. Stok dan transaksi tidak diubah; lakukan rekonsiliasi manual.`, 409);
+        if (mode === "recipe") continue;
         const [product] = await tx
           .select()
           .from(productsTable)
           .where(eq(productsTable.id, line.productId))
           .for("update");
 
-        if (product && !product.needsRecipe) {
+        if (!product || product.needsRecipe) throw new HttpError(`Jenis ${line.productName} sudah berubah. Penjualan barang jadi lama tidak bisa dibatalkan otomatis karena tempat stoknya berbeda.`, 409);
+        {
           const restoredStock = checkedComputedQuantity(number(product.stock) + line.quantity, `Stok pemulihan produk ${product.name}`);
           await tx.update(productsTable)
             .set({ stock: String(restoredStock) })
@@ -1826,7 +1891,7 @@ router.delete(
           .from(preparationsTable)
           .where(eq(preparationsTable.id, movement.preparationId))
           .for("update");
-        if (!prep) continue;
+        if (!prep?.active) throw new HttpError("Prep yang dipakai saat penjualan sudah tidak aktif. Pembatalan ditahan untuk mencegah saldo tersembunyi.", 409);
         const restored = -number(movement.quantityDelta);
         const restoredStock = checkedComputedQuantity(number(prep.stock) + restored, `Stok pemulihan prep ${prep.name}`);
         await tx.update(preparationsTable)
@@ -1852,7 +1917,7 @@ router.delete(
           .from(ingredientsTable)
           .where(eq(ingredientsTable.id, movement.ingredientId))
           .for("update");
-        if (!ingredient) continue;
+        if (!ingredient?.active) throw new HttpError("Bahan yang dipakai saat penjualan sudah tidak aktif. Pembatalan ditahan untuk mencegah saldo tersembunyi.", 409);
 
         const restored = -number(movement.quantityDelta);
         const restoredStock = checkedComputedQuantity(number(ingredient.stock) + restored, `Stok pemulihan bahan ${ingredient.name}`);
@@ -1944,6 +2009,7 @@ router.get(
         totalRevenue,
         totalCostOfGoodsSold,
         grossProfit: roundMoney(totalRevenue - totalCostOfGoodsSold),
+        unverifiedCostLines: lines.filter(line=>line.salesId===sale.id&&unverifiedBookedCost(line.costingSnapshot,number(line.costOfGoodsSold))).length,
         items: lines.filter((line) => line.salesId === sale.id).map((line) => ({
           productId: line.productId,
           productName: line.productName,
@@ -2009,7 +2075,7 @@ router.post(
         .filter((product) => product.needsRecipe && !recipesByProduct.get(product.id)?.length && !productPrepRows.some((row) => row.productId === product.id))
         .map((product) => product.name);
       for (const name of missingRecipes) {
-        warnings.push(`Resep belum diatur untuk ${name}; transaksi tetap dicatat tanpa pemotongan bahan.`);
+        throw new HttpError(`Resep atau prep ${name} belum diatur. Lengkapi HPP sebelum mencatat penjualan.`, 409);
       }
 
       const requiredByIngredient = new Map<number, number>();
@@ -2114,9 +2180,11 @@ router.post(
         const product = productById.get(productId)!;
         const quantity = quantities.get(productId)!;
         const unitPrice = number(product.sellingPrice);
-        const recipe = recipesByProduct.get(productId) ?? [];
+        const recipe = product.needsRecipe ? (recipesByProduct.get(productId) ?? []) : [];
+        const prepLinks = product.needsRecipe ? productPrepRows.filter((row) => row.productId === productId) : [];
         const costingSnapshot = {
-          version: 2,
+          version: 3,
+          productMode: product.needsRecipe ? "recipe" : "finished",
           capturedAt: new Date().toISOString(),
           valuationBasis: "transaction_time",
           productAverageCost: number(product.averageCost),
@@ -2126,7 +2194,7 @@ router.post(
               quantityRequired: number(item.qtyRequired), recipeUnit: item.recipeUnit,
               conversionFactor: number(item.conversionFactor), averageCost: number(ingredient.averageCost), category: ingredient.category };
           }),
-          preparations: productPrepRows.filter((row) => row.productId === productId).map((item) => {
+          preparations: prepLinks.map((item) => {
             const prep = preparationById.get(item.preparationId);
             return { preparationId: item.preparationId, preparationName: prep?.name, stockUnit: prep?.unit,
               quantityRequired: number(item.qtyRequired), recipeUnit: item.recipeUnit,
@@ -2141,13 +2209,19 @@ router.post(
             };
           }),
         };
+        const missingCost = !product.needsRecipe
+          ? number(product.averageCost) <= 0
+          : (!costingSnapshot.ingredients.some(i => !isOperationalIngredient(i.category)) && !costingSnapshot.preparations.length)
+            || costingSnapshot.ingredients.some(i => !isOperationalIngredient(i.category) && (i.averageCost <= 0 || ingredientById.get(i.ingredientId)?.active !== true))
+            || costingSnapshot.preparations.some(p => p.averageCost <= 0 || p.components.length === 0 || preparationById.get(p.preparationId)?.active !== true);
+        if (missingCost) throw new HttpError(`HPP ${product.name} belum siap. Lengkapi biaya barang jadi, bahan atau prep sebelum menyimpan.`, 409);
         const costOfGoodsSold = product.needsRecipe
           ? recipe.reduce((sum, item) => {
             if (!item.ingredientId) return sum;
             const ingredient = ingredientById.get(item.ingredientId)!;
             if (isOperationalIngredient(ingredient.category)) return sum;
             return sum + number(item.qtyRequired) * number(item.conversionFactor) * quantity * number(ingredient.averageCost);
-          }, productPrepRows.filter((row) => row.productId === productId).reduce((sum, item) => {
+          }, prepLinks.reduce((sum, item) => {
             const prep = preparationById.get(item.preparationId);
             return sum + (prep ? preparationComponentCost({
               quantityRequired: number(item.qtyRequired),
@@ -2157,6 +2231,7 @@ router.post(
             }) : 0);
           }, 0))
           : number(product.averageCost) * quantity;
+        if (roundMoney(costOfGoodsSold) <= 0) throw new HttpError(`HPP ${product.name} belum menghasilkan nilai positif; cek biaya dan takaran resep.`, 409);
         return {
           productId,
           productName: product.name,

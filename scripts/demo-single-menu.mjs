@@ -160,6 +160,67 @@ try {
 
   const summary={date,menu:menu.name,purchase:purchase.totalCost,batchCost:batch.totalCost,unitsSold:4,revenue:sale.totalRevenue,cogs:sale.totalCostOfGoodsSold,gross:finance.grossProfit,waste:waste.totalCost,expense:expense.amount,net:fnb.netProfit,wrapsLeft:14,prepLeftGrams:144,auditEntries:audit.pagination.total,financeExports:['csv','xlsx','pdf'],backup:true,testerCanWrite:false};
   console.log('DEMO_VERIFIED '+JSON.stringify(summary));
+
+  if(!show){
+    // Check sale corrections and cost gates in the same isolated workspace only.
+    const readStock=async id=>(await call('/erp/state')).products.find(p=>p.id===id).stock;
+    const patch=(url,body,expected=200)=>call(url,{method:'PATCH',body,expected});
+    const remove=(id,expected=200)=>call('/erp/sales/'+id,{method:'DELETE',expected});
+    const record=(product,quantity=1,expected=201)=>post('/erp/sales',{date,items:[{productId:product.id,quantity}]},expected);
+    const product=(data)=>post('/erp/products',{businessType:'Makanan',sellingPrice:10000,...data});
+    const adjust=(id,expectedStock,countedStock,expected=200)=>post(`/erp/products/${id}/stock-adjustments`,{expectedStock,countedStock,reason:'opname'},expected);
+    const mode=await product({name:'Produk Riwayat Demo',needsRecipe:true});
+    await put(`/erp/products/${mode.id}/recipe`,{items:[{ingredientId:kulit.id,qtyRequired:1,recipeUnit:'lembar'}]});
+    const prior=await record(mode,2);
+    const historical=(await pg.query('SELECT costing_snapshot FROM erp_sales_details WHERE sales_id=$1',[prior.id])).rows[0];
+    const historicalCost=JSON.parse(historical.costing_snapshot);
+    delete historicalCost.productMode; historicalCost.version=2; // Simulate the prior deployed format.
+    await pg.query('UPDATE erp_sales_details SET costing_snapshot=$1 WHERE sales_id=$2',[JSON.stringify(historicalCost),prior.id]);
+    await patch('/erp/products/'+mode.id,{needsRecipe:false,averageCost:2000});
+    await adjust(mode.id,0,10);
+    await remove(prior.id);
+    assert.equal(await readStock(mode.id),10,'old recipe sale must not invent finished items');
+    await assertStock(kulit,14);
+
+    const direct=await record(mode,2);
+    assert.equal(await readStock(mode.id),8);
+    await patch('/erp/products/'+mode.id,{name:'Nama Form Lama Demo',stock:10},409);
+    await patch('/erp/products/'+mode.id,{name:'Nama Saja Demo'});
+    assert.equal(await readStock(mode.id),8,'metadata edit must not change stock');
+    const staleAdjust=await adjust(mode.id,10,9,409);
+    assert.match(staleAdjust.error,/Stok berubah/);
+    await remove(direct.id);
+    assert.equal(await readStock(mode.id),10,'direct sale restores only actual finished units');
+    await adjust(mode.id,10,9);
+    assert.equal(await readStock(mode.id),9);
+    await patch('/erp/products/'+mode.id,{needsRecipe:true},409);
+    const auditAdjustment=await call('/erp/audit-log');
+    assert.ok(auditAdjustment.items.some(line=>line.path?.endsWith('/stock-adjustments')&&line.reason==='opname'&&String(line.afterData).includes('quantityDelta')));
+
+    const ambiguous=await record(mode,1);
+    await pg.query('UPDATE erp_sales_details SET costing_snapshot=NULL WHERE sales_id=$1',[ambiguous.id]);
+    assert.match((await remove(ambiguous.id,409)).error,/tidak bisa dipastikan/);
+    assert.equal(await readStock(mode.id),8);
+
+    const empty=await product({name:'Resep Kosong Demo',needsRecipe:true});
+    assert.match((await record(empty,1,409)).error,/belum diatur/);
+    const costless=await product({name:'Belum Ada Biaya Demo',needsRecipe:false,stock:3,averageCost:0});
+    assert.match((await record(costless,1,409)).error,/HPP.*belum siap/);
+    assert.equal(await readStock(costless.id),3);
+    const partial=await product({name:'Resep HPP Parsial Demo',needsRecipe:true});
+    const missing=await post('/erp/ingredients',{name:'Bahan Belum HPP Demo',stockType:'Makanan',category:'Sayuran',unit:'gram',stock:10,minStock:0,openingUnitCost:0});
+    await put(`/erp/products/${partial.id}/recipe`,{items:[{ingredientId:kulit.id,qtyRequired:1,recipeUnit:'lembar'},{ingredientId:missing.id,qtyRequired:1,recipeUnit:'gram'}]});
+    assert.match((await record(partial,1,409)).error,/HPP.*belum siap/);
+    await assertStock(missing,10); await assertStock(kulit,14);
+    const flagged=await call('/erp/finance?'+range);
+    assert.equal(flagged.unverifiedCostLines,1);
+    assert.equal(flagged.days[0].unverifiedCostLines,1);
+    const flaggedFnb=await call('/erp/fnb-report?'+range);
+    assert.equal(flaggedFnb.unverifiedCostLines,1);
+    const flaggedCsv=await call('/erp/report-export?type=finance&format=csv&'+range,{as:'buffer'});
+    assert.match(flaggedCsv.toString(),/Belum valid/);
+    console.log('SALE_INTEGRITY_VERIFIED');
+  }
   if(out){await mkdir(out,{recursive:true});await Promise.all([writeFile(path.join(out,'Laporan-Demo.csv'),csv),writeFile(path.join(out,'Laporan-Demo.xlsx'),xlsx),writeFile(path.join(out,'Laporan-Demo.pdf'),pdf),writeFile(path.join(out,'Hasil-Demo.json'),JSON.stringify(summary,null,2))]);}
   if(show){
     demoToken=actorToken;

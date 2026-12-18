@@ -167,6 +167,22 @@ export interface ProductInput {
   autoRecipeIngredientId?: number;
 }
 
+export type FinishedStockAdjustmentInputReason = typeof FinishedStockAdjustmentInputReason[keyof typeof FinishedStockAdjustmentInputReason];
+
+
+export const FinishedStockAdjustmentInputReason = {
+  opname: 'opname',
+  restock: 'restock',
+  entry_correction: 'entry_correction',
+} as const;
+
+export interface FinishedStockAdjustmentInput {
+  expectedStock: number;
+  /** @minimum 0 */
+  countedStock: number;
+  reason: FinishedStockAdjustmentInputReason;
+}
+
 export type ProductUpdateBusinessType = typeof ProductUpdateBusinessType[keyof typeof ProductUpdateBusinessType];
 
 
@@ -291,6 +307,11 @@ export interface Sale {
   totalRevenue: number;
   totalCostOfGoodsSold: number;
   grossProfit: number;
+  /**
+     * Baris penjualan dengan HPP historis yang belum terverifikasi.
+     * @minimum 0
+     */
+  unverifiedCostLines?: number;
   warnings?: string[];
   items: SaleLine[];
 }
@@ -492,6 +513,11 @@ export interface FnbReport {
   /** Shared expenses left unallocated when period revenue is zero. */
   unallocatedSharedExpenses: number;
   netProfit: number;
+  /**
+     * Baris penjualan dengan HPP historis yang belum terverifikasi.
+     * @minimum 0
+     */
+  unverifiedCostLines?: number;
   wasteCount: number;
   /** Variance uses costs captured when sales and stock movements occurred. */
   varianceValuationBasis: FnbReportVarianceValuationBasis;
@@ -516,6 +542,11 @@ export interface DailyFinance {
   costOfGoodsSold: number;
   purchases: number;
   grossProfit: number;
+  /**
+     * Baris penjualan dengan HPP historis yang belum terverifikasi.
+     * @minimum 0
+     */
+  unverifiedCostLines?: number;
 }
 
 export interface FinanceReport {
@@ -525,6 +556,11 @@ export interface FinanceReport {
   costOfGoodsSold: number;
   purchases: number;
   grossProfit: number;
+  /**
+     * Baris penjualan dengan HPP historis yang belum terverifikasi.
+     * @minimum 0
+     */
+  unverifiedCostLines?: number;
   days: DailyFinance[];
 }
 
