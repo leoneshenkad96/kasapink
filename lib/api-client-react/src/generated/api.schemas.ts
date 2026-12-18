@@ -291,6 +291,11 @@ export interface Sale {
   totalRevenue: number;
   totalCostOfGoodsSold: number;
   grossProfit: number;
+  /**
+     * Baris penjualan dengan HPP historis yang belum terverifikasi.
+     * @minimum 0
+     */
+  unverifiedCostLines?: number;
   warnings?: string[];
   items: SaleLine[];
 }
@@ -492,6 +497,11 @@ export interface FnbReport {
   /** Shared expenses left unallocated when period revenue is zero. */
   unallocatedSharedExpenses: number;
   netProfit: number;
+  /**
+     * Baris penjualan dengan HPP historis yang belum terverifikasi.
+     * @minimum 0
+     */
+  unverifiedCostLines?: number;
   wasteCount: number;
   /** Variance uses costs captured when sales and stock movements occurred. */
   varianceValuationBasis: FnbReportVarianceValuationBasis;
@@ -516,6 +526,11 @@ export interface DailyFinance {
   costOfGoodsSold: number;
   purchases: number;
   grossProfit: number;
+  /**
+     * Baris penjualan dengan HPP historis yang belum terverifikasi.
+     * @minimum 0
+     */
+  unverifiedCostLines?: number;
 }
 
 export interface FinanceReport {
@@ -525,6 +540,11 @@ export interface FinanceReport {
   costOfGoodsSold: number;
   purchases: number;
   grossProfit: number;
+  /**
+     * Baris penjualan dengan HPP historis yang belum terverifikasi.
+     * @minimum 0
+     */
+  unverifiedCostLines?: number;
   days: DailyFinance[];
 }
 
@@ -624,6 +644,22 @@ export const ListProductsBusinessType = {
 export type ListProducts200 = {
   items: Product[];
   pagination: Pagination;
+};
+
+export type AdjustFinishedProductStockBodyReason = typeof AdjustFinishedProductStockBodyReason[keyof typeof AdjustFinishedProductStockBodyReason];
+
+
+export const AdjustFinishedProductStockBodyReason = {
+  opname: 'opname',
+  restock: 'restock',
+  entry_correction: 'entry_correction',
+} as const;
+
+export type AdjustFinishedProductStockBody = {
+  expectedStock: number;
+  /** @minimum 0 */
+  countedStock: number;
+  reason: AdjustFinishedProductStockBodyReason;
 };
 
 export type ListSalesParams = {

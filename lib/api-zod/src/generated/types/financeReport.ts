@@ -14,5 +14,10 @@ export interface FinanceReport {
   costOfGoodsSold: number;
   purchases: number;
   grossProfit: number;
+  /**
+     * Baris penjualan dengan HPP historis yang belum terverifikasi.
+     * @minimum 0
+     */
+  unverifiedCostLines?: number;
   days: DailyFinance[];
 }

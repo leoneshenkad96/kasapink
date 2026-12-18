@@ -194,6 +194,36 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Product"
+  /erp/products/{productId}/stock-adjustments:
+    post:
+      operationId: adjustFinishedProductStock
+      summary: Koreksi stok barang jadi berdasarkan saldo pembanding dan hasil hitung fisik
+      parameters:
+        - name: productId
+          in: path
+          required: true
+          schema: { type: integer }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expectedStock, countedStock, reason]
+              properties:
+                expectedStock: { type: number, multipleOf: 0.001 }
+                countedStock: { type: number, minimum: 0, multipleOf: 0.001 }
+                reason: { type: string, enum: [opname, restock, entry_correction] }
+      responses:
+        "200":
+          description: Product with corrected stock
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Product" }
+        "400":
+          description: Invalid adjustment
+        "409":
+          description: Balance changed or product type is not finished goods
   /erp/products/{productId}/recipe:
     put:
       operationId: saveProductRecipe
@@ -724,6 +754,7 @@ components:
         totalRevenue: { type: number }
         totalCostOfGoodsSold: { type: number }
         grossProfit: { type: number }
+        unverifiedCostLines: { type: integer, minimum: 0, description: Baris penjualan dengan HPP historis yang belum terverifikasi. }
         warnings:
           type: array
           items: { type: string }
@@ -834,6 +865,7 @@ components:
         sharedExpenseAllocationRate: { type: number, description: Percentage of period revenue attributable to F&B. }
         unallocatedSharedExpenses: { type: number, description: Shared expenses left unallocated when period revenue is zero. }
         netProfit: { type: number }
+        unverifiedCostLines: { type: integer, minimum: 0, description: Baris penjualan dengan HPP historis yang belum terverifikasi. }
         wasteCount: { type: integer }
         varianceValuationBasis: { type: string, enum: [transaction_time], description: Variance uses costs captured when sales and stock movements occurred. }
         snapshotCoverage: { type: number, description: Percentage of F&B sale lines with complete immutable recipe snapshots. }
@@ -899,6 +931,7 @@ components:
         costOfGoodsSold: { type: number }
         purchases: { type: number }
         grossProfit: { type: number }
+        unverifiedCostLines: { type: integer, minimum: 0, description: Baris penjualan dengan HPP historis yang belum terverifikasi. }
       required: [date, revenue, costOfGoodsSold, purchases, grossProfit]
     FinanceReport:
       type: object
@@ -909,6 +942,7 @@ components:
         costOfGoodsSold: { type: number }
         purchases: { type: number }
         grossProfit: { type: number }
+        unverifiedCostLines: { type: integer, minimum: 0, description: Baris penjualan dengan HPP historis yang belum terverifikasi. }
         days:
           type: array
           items:

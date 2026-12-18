@@ -6,6 +6,7 @@ on:
       - 'artifacts/erp-rumahan-emak/src/**'
       - 'artifacts/erp-rumahan-emak/public/**'
       - '.github/workflows/erp-preview-screenshots.yml'
+      - 'tests/e2e/audit-input-safety.spec.ts'
   workflow_dispatch:
 jobs:
   capture:
@@ -37,6 +38,11 @@ jobs:
         env:
           QA_URL: http://127.0.0.1:5173
         run: node scripts/capture-erp-preview.mjs
+      - name: Verify stock, HPP, and transaction input UI
+        env:
+          E2E_BASE_URL: http://127.0.0.1:5173
+          E2E_DISABLE_VIDEO: '1'
+        run: pnpm exec playwright test audit-input-safety.spec.ts --workers=1
       - name: Publish screenshot evidence
         if: always()
         uses: actions/upload-artifact@v4

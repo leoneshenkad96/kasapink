@@ -1,7 +1,7 @@
 type SafeValue = string | number | boolean;
 const SNAPSHOT_FIELDS = new Set([
   "id", "ingredientId", "productId", "preparationId", "deletedSaleId",
-  "active", "stock", "averageCost", "quantity", "quantityDelta",
+  "active", "needsRecipe", "stock", "averageCost", "quantity", "quantityDelta",
   "restoredIngredientMovements", "restoredPreparationMovements",
 ]);
 function safeScalar(value: unknown): SafeValue | undefined {

@@ -192,7 +192,8 @@ test('recipe and ingredient unit rules use atomic HTTP transactions', async t =>
   const prepSale = await call('/erp/sales','POST',{date:'2026-10-11',items:[{productId:prepProduct.body.id,quantity:2}]});
   assert.equal(prepSale.status,201);
   const prepSaleSnapshot = JSON.parse((await pg.query('SELECT costing_snapshot FROM erp_sales_details WHERE sales_id=$1',[prepSale.body.id])).rows[0].costing_snapshot);
-  assert.equal(prepSaleSnapshot.version,2);
+  assert.equal(prepSaleSnapshot.version,3);
+  assert.equal(prepSaleSnapshot.productMode,'recipe');
   assert.equal(prepSaleSnapshot.valuationBasis,'transaction_time');
   assert.equal(prepSaleSnapshot.preparations[0].yieldQty,5);
   assert.equal(prepSaleSnapshot.preparations[0].components[0].quantityRequired,1);

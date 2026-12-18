@@ -6,6 +6,8 @@
  * OpenAPI spec version: 0.1.0
  */
 
+export * from './adjustFinishedProductStockBody';
+export * from './adjustFinishedProductStockBodyReason';
 export * from './dailyFinance';
 export * from './erpState';
 export * from './erpStateDataStatus';

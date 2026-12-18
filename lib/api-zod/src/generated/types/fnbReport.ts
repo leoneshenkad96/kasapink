@@ -33,6 +33,11 @@ export interface FnbReport {
   /** Shared expenses left unallocated when period revenue is zero. */
   unallocatedSharedExpenses: number;
   netProfit: number;
+  /**
+     * Baris penjualan dengan HPP historis yang belum terverifikasi.
+     * @minimum 0
+     */
+  unverifiedCostLines?: number;
   wasteCount: number;
   /** Variance uses costs captured when sales and stock movements occurred. */
   varianceValuationBasis: FnbReportVarianceValuationBasis;
