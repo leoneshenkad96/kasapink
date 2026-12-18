@@ -59,7 +59,7 @@ test("ERP HTTP flow persists negative-stock recovery and finance totals", { time
   await command("initdb", ["-D", dataDir, "-U", "kasapink_test", "--auth=trust", "--no-locale", "--encoding=UTF8"]);
   const port = await freePort();
   startAttempted = true;
-  await command("pg_ctl", ["-D", dataDir, "-l", path.join(testDir, "postgres.log"), "-w", "-o", `-h 127.0.0.1 -p ${port} -F`, "start"]);
+  await command("pg_ctl", ["-D", dataDir, "-l", path.join(testDir, "postgres.log"), "-w", "-o", `-h 127.0.0.1 -p ${port} -F -c unix_socket_directories=`, "start"]);
   process.env.DATABASE_URL = `postgresql://kasapink_test@127.0.0.1:${port}/postgres`;
   process.env.JWT_SECRET = randomBytes(48).toString("hex");
   process.env.ADMIN_BOOTSTRAP_TOKEN = randomBytes(32).toString("hex");
@@ -86,7 +86,7 @@ test("ERP HTTP flow persists negative-stock recovery and finance totals", { time
   pool = loaded.exports.getPool();
 
   await applySqlFile(pool, path.join(root, "lib/db/drizzle/0000_pink_deathstrike.sql"));
-  for (const name of ["0002_product_modes.sql", "0003_ingredient_stock_type.sql", "0004_product_business_type.sql", "0005_user_roles.sql", "0006_add_user_role.sql", "0007_recipe_units.sql", "0008_preparations.sql", "0010_product_preparations.sql", "0011_fnb_controls.sql", "0012_product_prep_units.sql", "0013_preparation_yield.sql", "0014_stock_count_variance.sql", "0015_production_schema_compat.sql", "0016_fix_date_index_operator_classes.sql", "0017_audit_log.sql", "0018_sales_costing_snapshot.sql", "0019_recipe_versions.sql", "0020_audit_before_after.sql", "0021_business_line_snapshots.sql"]) {
+  for (const name of ["0002_product_modes.sql", "0003_ingredient_stock_type.sql", "0004_product_business_type.sql", "0005_user_roles.sql", "0006_add_user_role.sql", "0007_recipe_units.sql", "0008_preparations.sql", "0010_product_preparations.sql", "0011_fnb_controls.sql", "0012_product_prep_units.sql", "0013_preparation_yield.sql", "0014_stock_count_variance.sql", "0015_production_schema_compat.sql", "0016_fix_date_index_operator_classes.sql", "0017_audit_log.sql", "0018_sales_costing_snapshot.sql", "0019_recipe_versions.sql", "0020_audit_before_after.sql", "0021_business_line_snapshots.sql", "0022_ingredient_archiving.sql", "0023_inventory_cleanup.sql", "0024_auth_rate_limit.sql"]) {
     await applySqlFile(pool, path.join(root, "lib/db/migrations", name));
   }
 
@@ -267,6 +267,16 @@ test("ERP HTTP flow persists negative-stock recovery and finance totals", { time
   });
   assert.equal(prepSale.status, 201);
   assert.equal(prepSale.body.totalCostOfGoodsSold, 120);
+  const wasteRaw = await request("/erp/ingredients", token, "POST", {
+    name: "Bahan Waste Paralel", category: "Sayuran", stockType: "Makanan", unit: "kg",
+    stock: 1, minStock: 0, openingUnitCost: 100,
+  });
+  assert.equal(wasteRaw.status, 201);
+  const wasteInput = { date: "2026-10-11", itemType: "ingredient", itemId: wasteRaw.body.id, quantity: 0.6, reason: "Tes paralel" };
+  const parallelWaste = await Promise.all([request("/erp/waste", token, "POST", wasteInput), request("/erp/waste", token, "POST", wasteInput)]);
+  assert.deepEqual(parallelWaste.map(x=>x.status).sort(), [201, 409]);
+  const stockAfterRace = await request("/erp/state", token);
+  assert.equal(stockAfterRace.body.ingredients.find(x=>x.id===wasteRaw.body.id).stock, 0.4);
   const fnb = await request("/erp/fnb-report?startDate=2026-10-10&endDate=2026-10-10", token);
   assert.equal(fnb.status, 200);
   assert.equal(fnb.body.revenue, 1700);
@@ -303,7 +313,7 @@ test("ERP HTTP flow persists negative-stock recovery and finance totals", { time
   assert.equal(auditPage.status, 200);
   assert.equal(auditPage.body.pagination.limit, 1);
   assert.ok(auditPage.body.pagination.total >= 1);
-  for (const format of ["csv", "xls", "pdf"]) {
+  for (const format of ["csv", "xlsx", "xls", "pdf"]) {
     const reportExport = await requestRaw(`/erp/report-export?type=finance&format=${format}&startDate=2026-10-10&endDate=2026-10-10`, token);
     assert.equal(reportExport.status, 200);
     assert.match(String(reportExport.headers.get("content-disposition")), new RegExp(`\\.${format}`));
@@ -311,7 +321,8 @@ test("ERP HTTP flow persists negative-stock recovery and finance totals", { time
     assert.ok(body.byteLength > 30);
     if (format === "pdf") assert.equal(Buffer.from(body).subarray(0, 8).toString(), "%PDF-1.4");
     if (format === "csv") assert.match(Buffer.from(body).toString("utf8"), /Tanggal/);
-    if (format === "xls") assert.match(Buffer.from(body).toString("utf8"), /Kasapink/);
+    if (format === "xls") assert.match(Buffer.from(body).toString("utf8"), /Laporan Keuangan/);
+    if (format === "xlsx") assert.equal(Buffer.from(body).subarray(0, 2).toString(), "PK");
   }
   for (const type of ["stock", "transactions"]) {
     const reportExport = await requestRaw(`/erp/report-export?type=${type}&format=csv&startDate=2026-10-10&endDate=2026-10-10`, token);

@@ -492,7 +492,7 @@ router.get(
       recentPurchases,
       recentSales,
       today: today!.days[0],
-      lowStockCount: ingredientRows!.filter((row) => number(row.stock) <= number(row.minStock)).length,
+      lowStockCount: ingredientRows!.filter((row) => row.active && number(row.stock) <= number(row.minStock)).length,
     };
     const validated = GetErpStateResponse.parse(data);
     res.json({
@@ -599,35 +599,30 @@ router.get(
         db.select().from(preparationsTable).orderBy(asc(preparationsTable.name)),
       ]);
       const valuation = (qty: number, cost: number) => roundMoney(qty * cost);
-      const valueTotal = [
-        ...ingredients.map(row => valuation(number(row.stock), number(row.averageCost))),
-        ...preparations.map(row => valuation(number(row.stock), number(row.averageCost))),
-      ].reduce((sum, value) => sum + value, 0);
-      // Exceptional concentration is a review flag only; it never changes recorded stock or HPP.
-      const stockStatus = (qty: number, cost: number, value: number) => {
-        const warnings: string[] = [];
+      const catalog = [
+        ...ingredients.map(row => ["Bahan", row.name, row.category, row.stockType, row.unit, number(row.stock), number(row.minStock), number(row.averageCost), row.active] as const),
+        ...preparations.map(row => ["Preparation", row.name, "Preparation", "Makanan", row.unit, number(row.stock), "—", number(row.averageCost), row.active] as const),
+      ];
+      const current = catalog.filter(row => row[8]);
+      const archivedWithBalance = catalog.filter(row => !row[8] && row[5] !== 0);
+      const valueTotal = roundMoney(current.reduce((sum, row) => sum + valuation(row[5], row[7]), 0));
+      const archivedValue = roundMoney(archivedWithBalance.reduce((sum, row) => sum + valuation(row[5], row[7]), 0));
+      const stockRows = [...current, ...archivedWithBalance].map(([type, name, category, line, unit, qty, min, cost, active]) => {
+        const value = valuation(qty,cost);
+        const warnings = [];
+        if (!active) warnings.push("NONAKTIF — SALDO LEGACY");
         if (qty < 0) warnings.push("STOK NEGATIF");
         if (qty !== 0 && cost <= 0) warnings.push("HPP BELUM VALID");
-        if (valueTotal > 0 && value > valueTotal * 0.5) warnings.push("NILAI DOMINAN >50%");
-        return warnings.length ? warnings.join("; ") : "OK";
-      };
-      const stockRows = [
-        ...ingredients.map(row => {
-          const qty = number(row.stock), cost = number(row.averageCost), value = valuation(qty, cost);
-          return ["Bahan", row.name, row.category, row.stockType, row.unit, qty, number(row.minStock), cost, value, stockStatus(qty,cost,value)] as Array<string | number>;
-        }),
-        ...preparations.map(row => {
-          const qty = number(row.stock), cost = number(row.averageCost), value = valuation(qty,cost);
-          return ["Preparation", row.name, "Preparation", "Makanan", row.unit, qty, "—", cost, value, stockStatus(qty,cost,value)] as Array<string | number>;
-        }),
-      ];
+        if (active && valueTotal > 0 && value > valueTotal * 0.5) warnings.push("NILAI DOMINAN >50%");
+        return [type, name, category, line, unit, qty, min, cost, value, warnings.join("; ") || "OK"];
+      });
       const reviewCount = stockRows.filter(row => row[9] !== "OK").length;
       table = { title: "Laporan Posisi Persediaan", subtitle: `Snapshot ${jakartaToday()} WIB — Bahan dan Preparation (bukan riwayat stok)`, orientation: "landscape",
         columns: ["Jenis", "Nama", "Kategori", "Lini", "Unit", "Stok", "Min", "HPP/unit", "Nilai stok", "Validasi"],
         decimalColumns: ["HPP/unit", "Nilai stok"], currencyColumns: ["HPP/unit", "Nilai stok"],
-        columnWeights: [0.8,1.65,0.95,0.8,0.5,0.65,0.5,1.05,1.12,1.75],
-        summary: [{ label: "Item bahan", value: String(ingredients.length) }, { label: "Preparation", value: String(preparations.length) }, { label: "Nilai tercatat", value: formatRupiah(valueTotal) }, { label: "Perlu verifikasi", value: String(reviewCount) }],
-        note: "Nilai stok = kuantitas × HPP rata-rata. Jumlah ini BELUM TERVALIDASI jika ada stok negatif, HPP kosong/nol, atau nilai item dominan (>50% total). Tanda dominan hanya indikasi pemeriksaan, bukan bukti salah. Jangan gunakan sebagai nilai aset final sebelum diverifikasi.",
+        columnWeights: [0.8,1.65,.95,.8,.5,.65,.48,1.05,1.12,1.75],
+        summary: [{ label: "Item aktif", value: String(current.length) }, { label: "Nilai stok aktif", value: formatRupiah(valueTotal) }, { label: "Saldo nonaktif", value: formatRupiah(archivedValue) }, { label: "Perlu verifikasi", value: String(reviewCount) }],
+        note: "Nilai stok = kuantitas × HPP rata-rata. Saldo item nonaktif ditampilkan terpisah dan tidak dijumlahkan ke nilai stok aktif. Jangan gunakan sebagai nilai aset final jika masih ada stok negatif, HPP belum valid, atau saldo yang belum direkonsiliasi.",
         rows: stockRows };
     } else if (type === "transactions") {
       const [purchases, sales, wasteRows, expenseRows, ingredientAdjustments, prepAdjustments, ingredientCatalog, prepCatalog] = await Promise.all([
@@ -1402,7 +1397,10 @@ router.post("/erp/waste", safe(async (req, res) => {
     let unit = "", unitCost = 0;
     if (parsed.data.itemType === "ingredient") {
       const [item] = await tx.select().from(ingredientsTable).where(eq(ingredientsTable.id, parsed.data.itemId)).for("update");
-      if (!item) throw new HttpError("Bahan tidak ditemukan.", 404);
+      if (!item || !item.active) throw new HttpError("Bahan aktif tidak ditemukan.", 404);
+      if (parsed.data.quantity > number(item.stock)) {
+        throw new HttpError(`Waste tidak bisa melebihi stok ${item.name} yang tersedia (${number(item.stock)} ${item.unit}). Cek stok atau catat opname terlebih dahulu.`, 409);
+      }
       unit = item.unit; unitCost = number(item.averageCost);
       const newStock = checkedComputedQuantity(number(item.stock) - parsed.data.quantity, `Stok akhir bahan ${item.name}`);
       await tx.update(ingredientsTable).set({ stock: String(newStock) }).where(eq(ingredientsTable.id, item.id));
@@ -1413,7 +1411,10 @@ router.post("/erp/waste", safe(async (req, res) => {
       });
     } else {
       const [item] = await tx.select().from(preparationsTable).where(eq(preparationsTable.id, parsed.data.itemId)).for("update");
-      if (!item) throw new HttpError("Prep tidak ditemukan.", 404);
+      if (!item || !item.active) throw new HttpError("Prep aktif tidak ditemukan.", 404);
+      if (parsed.data.quantity > number(item.stock)) {
+        throw new HttpError(`Waste tidak bisa melebihi stok ${item.name} yang tersedia (${number(item.stock)} ${item.unit}). Cek stok atau catat opname terlebih dahulu.`, 409);
+      }
       unit = item.unit; unitCost = number(item.averageCost);
       const newStock = checkedComputedQuantity(number(item.stock) - parsed.data.quantity, `Stok akhir prep ${item.name}`);
       await tx.update(preparationsTable).set({ stock: String(newStock) }).where(eq(preparationsTable.id, item.id));
@@ -2404,38 +2405,20 @@ router.delete(
         throw new HttpError("Bahan tidak ditemukan.", 404);
       }
 
-      // Resep aktif tidak boleh terus memakai bahan yang sudah diarsipkan. Snapshot
-      // transaksi dan versi resep tetap menyimpan histori untuk laporan/HPP.
-      const affectedProducts = await tx
-        .select({ id: recipeItemsTable.productId })
-        .from(recipeItemsTable)
-        .where(eq(recipeItemsTable.ingredientId, id));
-      const affectedPreparations = await tx
-        .select({ id: preparationRecipeItemsTable.preparationId })
-        .from(preparationRecipeItemsTable)
-        .where(eq(preparationRecipeItemsTable.ingredientId, id));
-      await tx.delete(recipeItemsTable).where(eq(recipeItemsTable.ingredientId, id));
-      await tx.delete(preparationRecipeItemsTable).where(eq(preparationRecipeItemsTable.ingredientId, id));
-
-      for (const { id: productId } of affectedProducts) {
-        const snapshot = await tx.select().from(recipeItemsTable).where(eq(recipeItemsTable.productId, productId));
-        const [latest] = await tx.select({ version: recipeVersionsTable.version }).from(recipeVersionsTable)
-          .where(and(eq(recipeVersionsTable.scope, "product"), eq(recipeVersionsTable.parentId, productId)))
-          .orderBy(desc(recipeVersionsTable.version)).limit(1);
-        await tx.insert(recipeVersionsTable).values({
-          scope: "product", parentId: productId, version: (latest?.version ?? 0) + 1,
-          snapshot: JSON.stringify(snapshot), createdBy: (req as AuthRequest).authUser?.id,
-        });
+      if (number(ingredient.stock) !== 0) {
+        throw new HttpError(
+          `Bahan ${ingredient.name} masih punya saldo ${number(ingredient.stock)} ${ingredient.unit}. Selesaikan selisih berdasarkan stok fisik sebelum mengarsipkan.`,
+          409,
+        );
       }
-      for (const { id: preparationId } of affectedPreparations) {
-        const snapshot = await tx.select().from(preparationRecipeItemsTable).where(eq(preparationRecipeItemsTable.preparationId, preparationId));
-        const [latest] = await tx.select({ version: recipeVersionsTable.version }).from(recipeVersionsTable)
-          .where(and(eq(recipeVersionsTable.scope, "preparation"), eq(recipeVersionsTable.parentId, preparationId)))
-          .orderBy(desc(recipeVersionsTable.version)).limit(1);
-        await tx.insert(recipeVersionsTable).values({
-          scope: "preparation", parentId: preparationId, version: (latest?.version ?? 0) + 1,
-          snapshot: JSON.stringify(snapshot), createdBy: (req as AuthRequest).authUser?.id,
-        });
+      const [productUse, prepUse] = await Promise.all([
+        tx.select({ id: recipeItemsTable.productId }).from(recipeItemsTable)
+          .where(eq(recipeItemsTable.ingredientId, id)).limit(1),
+        tx.select({ id: preparationRecipeItemsTable.preparationId }).from(preparationRecipeItemsTable)
+          .where(eq(preparationRecipeItemsTable.ingredientId, id)).limit(1),
+      ]);
+      if (productUse.length || prepUse.length) {
+        throw new HttpError(`Bahan ${ingredient.name} masih dipakai dalam resep produk atau prep. Ubah resepnya secara sengaja dulu; arsip tidak akan menghapus komponen resep.`, 409);
       }
       await tx
         .update(ingredientsTable)

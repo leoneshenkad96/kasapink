@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type React from 'react';
-import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ErrorBoundary } from '@/components/error-boundary';
 import { Toaster } from '@/components/ui/toaster';
 import { TooltipProvider } from '@/components/ui/tooltip';
@@ -23,6 +23,7 @@ import { Modal } from './components/ui/modal';
 import RecipeBuilder, { type RecipeDraftLine } from './components/RecipeBuilder';
 import ChangePasswordModal from './components/ChangePasswordModal';
 import PasswordInput from './components/PasswordInput';
+import { productCostReview, reviewSale } from './lib/sale-review';
 import UsersPage from './pages/UsersPage';
 import { Link, Route, Switch, useLocation, Router as WouterRouter } from 'wouter';
 
@@ -50,11 +51,12 @@ const navItems = [
   ] },
   { href: '/management', label: 'Management', icon: Shield, children: [{ href: '/users', label: 'Pengguna & role' }], adminOnly: true },
 ];
+const wibDateFormatter = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta', year: 'numeric', month: '2-digit', day: '2-digit' });
 const today = () => {
-  const now = new Date();
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  const parts = Object.fromEntries(wibDateFormatter.formatToParts(new Date()).map(({type,value}) => [type,value]));
+  return `${parts.year}-${parts.month}-${parts.day}`;
 };
+const moneyPerUnit = (value: number) => new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', maximumFractionDigits: 2 }).format(value);
 const money = (n?: number) => new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', maximumFractionDigits: 0 }).format(n || 0);
 
 const dateLabel = (d: string | Date) => {
@@ -278,6 +280,7 @@ function useRefresh() {
     void qc.invalidateQueries({ queryKey: getListIngredientsQueryKey() });
     void qc.invalidateQueries({ queryKey: getListProductsQueryKey() });
     void qc.invalidateQueries({ queryKey: getListSalesQueryKey() });
+    void qc.invalidateQueries({ queryKey: prepReviewQueryKey });
   };
 }
 
@@ -311,7 +314,7 @@ function Dashboard({ state, error, retry }: { state?: ErpState; error?: string; 
       <Card className="metric-card metric-feature"><span className="metric-label">TOTAL SALES</span><strong>{money(todayData.revenue)}</strong><span className="metric-foot"><TrendingUp size={14} /> Hari ini</span><div className="metric-side-icon"><ReceiptText size={18} /></div></Card>
       <Card className="metric-card"><span className="metric-label">GROSS PROFIT</span><strong>{money(todayData.grossProfit)}</strong><span className="metric-foot">Setelah biaya bahan terjual</span><div className="metric-side-icon"><TrendingUp size={18} /></div></Card>
       <Card className="metric-card"><span className="metric-label">PURCHASES</span><strong>{money(todayData.purchases)}</strong><span className="metric-foot">Belanja bahan hari ini</span><div className="metric-side-icon peach"><ShoppingCart size={18} /></div></Card>
-      <Card className="metric-card"><span className="metric-label">LOW STOCK</span><strong>{state.lowStockCount ?? 0}</strong><span className="metric-foot">Item perlu dicek</span><div className="metric-side-icon alert"><Boxes size={18} /></div></Card>
+      <Card className="metric-card"><span className="metric-label">LOW STOCK</span><strong>{low.length}</strong><span className="metric-foot">Item perlu dicek</span><div className="metric-side-icon alert"><Boxes size={18} /></div></Card>
     </div>
     <Card className="dashboard-chart-card">
       <div className="card-heading dashboard-chart-heading"><div><span className="eyebrow">PERFORMANCE</span><h2>Sales overview</h2></div><span className="period-chip">This month</span></div>
@@ -438,7 +441,7 @@ function StockPage({ ingredients = [], stockType = 'Makanan', readOnly = false }
   };
 
   const handleDelete = async (id: number, name: string) => {
-    if (confirm(`Yakin ingin menghapus bahan "${name}"? Bahan akan diarsipkan, dilepas dari resep aktif, dan histori transaksi tetap disimpan.`)) {
+    if (confirm(`Arsipkan bahan "${name}"? Hanya bisa jika stok nol dan tidak dipakai dalam resep. Histori transaksi tetap disimpan.`)) {
       try {
         const res = await fetch(`/api/ingredients/${id}`, { method: 'DELETE', headers: authHeaders() });
         if (!res.ok) {
@@ -455,14 +458,14 @@ function StockPage({ ingredients = [], stockType = 'Makanan', readOnly = false }
   return <>
     <PageHeading kicker={`STOK ${stockType.toUpperCase()}`} title="Stok Bahan" note={`Pantau persediaan dan biaya bahan ${stockType.toLowerCase()}.`} action={<Button onClick={() => openModal('new')}><Plus size={17} /> Tambah bahan</Button>} />
     <Card className="table-card"><div className="table-toolbar"><div className="table-toolbar-main"><div className="search-wrap"><span className="search-mark">⌕</span><input aria-label="Cari bahan" data-testid="input-search-ingredients" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} placeholder="Cari nama atau kategori..." /></div><button type="button" className={`filter-chip ${stockFilter === 'low' ? 'is-active' : ''}`} aria-pressed={stockFilter === 'low'} onClick={() => { setStockFilter((value) => value === 'low' ? 'all' : 'low'); setPage(1); }}><AlertCircle size={14} /> Stok menipis</button></div><span className="result-count">{totalItems} bahan</span></div>
-      {ingredientQuery.isError ? <ErrorPanel message={errText(ingredientQuery.error)} retry={() => void ingredientQuery.refetch()} /> : pagedIngredients.length ? <><div className="table-scroll"><table><thead><tr><th>BAHAN</th><th>KATEGORI</th><th>STOK SAAT INI</th><th>BATAS MINIMUM</th><th>HARGA TERAKHIR</th><th>TREN PEMBELIAN</th><th /></tr></thead><tbody>{pagedIngredients.map((i) => <tr key={i.id} data-testid={`row-ingredient-${i.id}`}><td><div className="table-name"><span className="ingredient-token">{i.name.slice(0, 1).toUpperCase()}</span><b>{i.name}</b></div></td><td>{i.category}</td><td><b>{i.stock}</b> <span className="muted">{i.unit}</span></td><td>{i.minStock} <span className="muted">{i.unit}</span></td><td>{money(i.lastPrice)}</td><td>{(() => { const trend = priceTrends.find((item) => item.ingredientId === i.id); if (!trend || trend.changePercent === null) return <span className="muted">Belum cukup data</span>; const up = trend.changePercent > 0; const down = trend.changePercent < 0; return <span className={`status-pill ${up ? 'status-low' : down ? 'status-ok' : ''}`}>{up ? '↑ Naik' : down ? '↓ Turun' : '→ Tetap'} {Math.abs(trend.changePercent).toLocaleString('id-ID')}%<small style={{ display: 'block' }}>{money(trend.previousPrice ?? 0)} → {money(trend.latestPrice ?? 0)}</small></span>; })()}</td><td><span className={`status-pill ${i.stock <= i.minStock ? 'status-low' : 'status-ok'}`}>{i.stock <= i.minStock ? 'Menipis' : 'Aman'}</span>{!readOnly && <><button className="icon-button tiny" aria-label={`Ubah ${i.name}`} onClick={() => openModal(i)}><Pencil size={15} /></button><button className="icon-button tiny" aria-label={`Hapus ${i.name}`} onClick={() => handleDelete(i.id, i.name)} style={{ marginLeft: '6px', color: '#613248' }}><Trash2 size={15} /></button></>}</td></tr>)}</tbody></table></div><PaginationControls page={page} totalItems={totalItems} pageSize={pageSize} onPageChange={setPage} label="bahan" /></> : <Empty title="Bahan belum ditemukan" text={search || stockFilter === 'low' ? 'Coba pencarian lain atau tampilkan semua stok.' : 'Tambahkan bahan pertama untuk mulai mengelola stok.'} />}
+      {ingredientQuery.isError ? <ErrorPanel message={errText(ingredientQuery.error)} retry={() => void ingredientQuery.refetch()} /> : pagedIngredients.length ? <><div className="table-scroll"><table><thead><tr><th>BAHAN</th><th>KATEGORI</th><th>STOK SAAT INI</th><th>BATAS MINIMUM</th><th>HARGA TERAKHIR / SATUAN</th><th>TREN PEMBELIAN</th><th /></tr></thead><tbody>{pagedIngredients.map((i) => <tr key={i.id} data-testid={`row-ingredient-${i.id}`}><td><div className="table-name"><span className="ingredient-token">{i.name.slice(0, 1).toUpperCase()}</span><b>{i.name}</b></div></td><td>{i.category}</td><td><b>{i.stock}</b> <span className="muted">{i.unit}</span></td><td>{i.minStock} <span className="muted">{i.unit}</span></td><td>{i.lastPrice > 0 ? `${moneyPerUnit(i.lastPrice)} / ${i.unit}` : <span className="muted">Belum ada harga positif</span>}</td><td>{(() => { const trend = priceTrends.find((item) => item.ingredientId === i.id); if (!trend || trend.changePercent === null) return <span className="muted">Belum cukup data</span>; const up = trend.changePercent > 0; const down = trend.changePercent < 0; return <span className={`status-pill ${up ? 'status-low' : down ? 'status-ok' : ''}`}>{up ? '↑ Naik' : down ? '↓ Turun' : '→ Tetap'} {Math.abs(trend.changePercent).toLocaleString('id-ID')}%<small style={{ display: 'block' }}>{money(trend.previousPrice ?? 0)} → {money(trend.latestPrice ?? 0)}</small></span>; })()}</td><td><span className={`status-pill ${i.stock <= i.minStock ? 'status-low' : 'status-ok'}`}>{i.stock <= i.minStock ? 'Menipis' : 'Aman'}</span>{!readOnly && <><button className="icon-button tiny" aria-label={`Ubah ${i.name}`} onClick={() => openModal(i)}><Pencil size={15} /></button><button className="icon-button tiny" aria-label={`Arsipkan ${i.name}`} onClick={() => handleDelete(i.id, i.name)} style={{ marginLeft: '6px', color: '#613248' }}><Trash2 size={15} /></button></>}</td></tr>)}</tbody></table></div><PaginationControls page={page} totalItems={totalItems} pageSize={pageSize} onPageChange={setPage} label="bahan" /></> : <Empty title="Bahan belum ditemukan" text={search || stockFilter === 'low' ? 'Coba pencarian lain atau tampilkan semua stok.' : 'Tambahkan bahan pertama untuk mulai mengelola stok.'} />}
     </Card>
     {modal && <Modal title={modal === 'new' ? 'Tambah bahan baru' : 'Ubah data bahan'} onClose={closeStockModal} dirty={formDirty} busy={create.isPending || update.isPending}><form className="form-stack" onInput={() => { setFormDirty(true); setUnsavedChanges(true); }} onChange={() => { setFormDirty(true); setUnsavedChanges(true); }} onSubmit={save}>
       <Field label="Nama bahan"><FieldInput disabled={readOnly} name="name" required value={formName} placeholder="Contoh: Tepung Terigu" onChange={(e) => setFormName(normalizeIngredientName(e.target.value))} /><small className="form-hint">Huruf awal setiap kata dibuat kapital otomatis.</small></Field>
       <Field label="Kategori"><FieldSelect disabled={readOnly} name="category" value={formCategory} onChange={(e) => setFormCategory(e.target.value)} required><option value="" disabled>Pilih kategori</option>{(STOCK_CATEGORIES[stockType] || []).map((category) => <option key={category} value={category}>{category}</option>)}{formCategory && !STOCK_CATEGORIES[stockType]?.includes(formCategory) && <option value={formCategory}>{formCategory} (kategori lama)</option>}</FieldSelect></Field>
       <Field label="Satuan">{unitLocked && <input type="hidden" name="unit" value={formUnit} />}<FieldSelect disabled={readOnly || unitLocked} name={unitLocked ? undefined : 'unit'} value={formUnit} onChange={(e) => setFormUnit(e.target.value)} required><option value="" disabled>Pilih satuan</option>{(STOCK_UNITS[stockType] || []).map((unit) => <option key={unit} value={unit}>{unit}</option>)}{formUnit && !STOCK_UNITS[stockType]?.includes(formUnit) && <option value={formUnit}>{formUnit} (satuan lama)</option>}</FieldSelect>{unitLocked && <small className="form-hint">Satuan dikunci karena bahan sudah memiliki stok, transaksi, atau dipakai dalam resep.</small>}</Field>
       {modal === 'new' && <Field label="Stok awal"><FieldInput disabled={readOnly} name="stock" type="number" min="0" step="any" defaultValue="" placeholder="Masukkan jumlah stok" required /></Field>}
-      {modal === 'new' && <Field label="Biaya per satuan stok awal"><FieldInput disabled={readOnly} name="openingUnitCost" type="number" min="0" step="any" defaultValue="0" placeholder="Masukkan biaya per satuan" required /><small className="form-hint">Dipakai sebagai HPP awal bahan.</small></Field>}
+      {modal === 'new' && <Field label="Biaya per satuan stok awal"><FieldInput disabled={readOnly} name="openingUnitCost" type="number" min="0" step="any" defaultValue="" placeholder="Masukkan biaya per satuan" required /><small className="form-hint">Isi biaya untuk satu satuan stok yang dipilih, bukan total nota. Isi 0 hanya jika tidak ada biaya.</small></Field>}
       <Field label="Batas minimum"><FieldInput disabled={readOnly} name="minStock" type="number" min="0" step="any" defaultValue={modal === 'new' ? '' : modal.minStock} placeholder="Masukkan batas minimum" required /></Field>
       <FormError text={error} /><div className="form-actions"><Button variant="quiet" onClick={closeStockModal}>Batal</Button><Button type="submit" disabled={readOnly || create.isPending || update.isPending}>{create.isPending || update.isPending ? 'Menyimpan…' : 'Simpan bahan'}</Button></div>
     </form></Modal>}
@@ -481,7 +484,8 @@ function ProductPage({ state, businessType = 'Makanan', readOnly = false }: { st
   const [autoRecipe, setAutoRecipe] = useState(false);
   const [error, setError] = useState('');
   const [productFormDirty, setProductFormDirty] = useState(false);
-  const [prepData, setPrepData] = useState<Prep[]>([]);
+  const prepQuery = usePreparationReview();
+  const prepData = prepQuery.data ?? [];
   const create = useCreateProduct(), update = useUpdateProduct(), saveRecipe = useSaveProductRecipe(), refresh = useRefresh();
   const productQuery = useListProducts({ businessType, search: productSearch.trim() || undefined, limit: productPageSize, offset: (productPage - 1) * productPageSize });
   const safeProducts = state.products || [];
@@ -500,11 +504,6 @@ function ProductPage({ state, businessType = 'Makanan', readOnly = false }: { st
     if (recipeDirty && !window.confirm('Perubahan resep belum disimpan. Tetap keluar?')) return;
     setRecipeProduct(null); setRecipeDirty(false); setUnsavedChanges(false);
   };
-  useEffect(() => {
-    let active = true;
-    fetch('/api/erp/preparations', { headers: authHeaders() }).then(r => r.ok ? r.json() : []).then((d: Prep[]) => { if (active && Array.isArray(d)) setPrepData(d); }).catch(() => {});
-    return () => { active = false; };
-  }, []);
   useEffect(() => { setProductPage(1); }, [businessType, productSearch]);
   useEffect(() => { if (productPage > productTotalPages) setProductPage(productTotalPages); }, [productPage, productTotalPages]);
 
@@ -586,6 +585,7 @@ function ProductPage({ state, businessType = 'Makanan', readOnly = false }: { st
           return sum + item.qtyRequired * recipeUnitFactor(item.recipeUnit, ingredient?.unit ?? item.recipeUnit) * (ingredient?.averageCost ?? 0);
         }, 0);
         const prepCost = prepData.flatMap((prep) => prep.products.filter((line) => line.productId === p.id).map((line) => line.qtyRequired * recipeUnitFactor(line.recipeUnit, prep.unit) * prep.averageCost)).reduce((sum, value) => sum + value, 0);
+        const costReview = productCostReview(p, safeIngredients, safeRecipes, prepQuery.data ?? null);
         const unitCost = p.needsRecipe ? recipeCost + prepCost : p.averageCost;
         const estimatedGrossProfit = p.sellingPrice - unitCost;
         const marginPercent = p.sellingPrice > 0 ? (estimatedGrossProfit / p.sellingPrice) * 100 : 0;
@@ -595,12 +595,12 @@ function ProductPage({ state, businessType = 'Makanan', readOnly = false }: { st
           <span className="status-pill status-ok">{p.needsRecipe ? 'Produk olahan' : 'Produk jadi'}</span>
           <div className="product-price">{money(p.sellingPrice)} <small>/ unit</small></div>
           <div className="product-economics">
-            {p.needsRecipe && !macroItems.length
-              ? <small>Resep belum diatur. Penjualan tetap bisa disimpan dengan warning.</small>
-              : <><div><span>{p.needsRecipe ? 'Perkiraan biaya bahan' : 'Biaya beli per unit'}</span><b>{money(unitCost)}</b></div><div><span>Sisa setelah biaya produk</span><b>{money(estimatedGrossProfit)}</b></div><small>{marginPercent.toFixed(1)}% dari harga jual ? di luar biaya operasional</small></>}
+            {costReview.issues.length
+              ? <><b>HPP belum siap</b><small>{costReview.issues.join(' ')} Margin belum ditampilkan. Cocokkan resep dan takaran dengan resep standar.</small></>
+              : <><div><span>{p.needsRecipe ? 'Perkiraan biaya bahan' : 'Biaya beli per unit'}</span><b>{money(unitCost)}</b></div><div><span>Sisa setelah biaya produk</span><b>{money(estimatedGrossProfit)}</b></div><small>{marginPercent.toFixed(1)}% dari harga jual · di luar biaya operasional</small></>}
             {!p.needsRecipe && <div><span>Stok barang jadi</span><b>{p.stock}</b></div>}
           </div>
-          <div className="recipe-summary">{p.needsRecipe ? (macroItems.length ? <>{macroItems.length} bahan · {macroItems.slice(0, 3).map((r) => r.ingredientName).join(', ')}{macroItems.length > 3 ? ', …' : ''}</> : <span className="recipe-missing">Resep belum diatur</span>) : 'Stok produk dipotong langsung saat penjualan.'}</div>
+          <div className="recipe-summary">{p.needsRecipe ? (macroItems.length ? <>{macroItems.length} bahan · {macroItems.slice(0, 3).map((r) => r.ingredientName).join(', ')}{macroItems.length > 3 ? ', …' : ''}</> : costReview.hasRecipe ? 'Resep memakai prep' : <span className="recipe-missing">Resep belum diatur</span>) : 'Stok produk dipotong langsung saat penjualan.'}</div>
           {p.needsRecipe && <button className="recipe-button" disabled={readOnly} onClick={() => { setProductRecipeDraft(safeRecipes.filter((r) => r.productId === p.id).map((r) => ({ ingredientId: r.ingredientId, recipeUnit: r.recipeUnit, qtyRequired: r.qtyRequired }))); setRecipeDirty(false); setRecipeProduct(p); setError(''); }}><ClipboardList size={16} /> Atur resep <ArrowRight size={15} /></button>}
         </Card>;
       })}</div><PaginationControls page={productPage} totalItems={productTotal} pageSize={productPageSize} onPageChange={setProductPage} label="produk" /></>}
@@ -616,7 +616,7 @@ function ProductPage({ state, businessType = 'Makanan', readOnly = false }: { st
         </fieldset>
         {!needsRecipe && <div className="form-row">
           <Field label={editing === 'new' ? 'Stok awal barang jadi' : 'Stok barang jadi'} hint="Isi ulang atau koreksi stok lewat formulir ini."><FieldInput disabled={readOnly} name="stock" required type="number" min="0" step="any" defaultValue={editing === 'new' ? '0' : editing.stock} /></Field>
-          <Field label="Biaya beli per unit" hint="Dipakai sebagai biaya pokok penjualan."><FieldInput disabled={readOnly} name="averageCost" required type="number" min="0" step="100" defaultValue={editing === 'new' ? '0' : editing.averageCost} /></Field>
+          <Field label="Biaya beli per unit" hint="Dipakai sebagai biaya pokok penjualan."><FieldInput disabled={readOnly} name="averageCost" required type="number" min="0" step="0.01" defaultValue={editing === 'new' ? '' : editing.averageCost} /></Field>
         </div>}
         {needsRecipe && editing === 'new' && <div className="auto-recipe-box">
           <label><input disabled={readOnly} type="checkbox" checked={autoRecipe} onChange={(event) => setAutoRecipe(event.target.checked)} /> Otomatis ambil dari bahan (rasio 1:1)</label>
@@ -641,22 +641,23 @@ function ProductPage({ state, businessType = 'Makanan', readOnly = false }: { st
 type PurchaseLine = { ingredientId: number; quantity: number; totalCost: number | '' };
 function PurchasePage({ ingredients = [], readOnly = false }: { ingredients?: Ingredient[]; readOnly?: boolean }) {
   const safeIngredients = (ingredients || []).filter((ingredient) => ingredient.active !== false);
-  const [date, setDate] = useState(today()), [supplier, setSupplier] = useState('Pasar'), [lines, setLines] = useState<PurchaseLine[]>([{ ingredientId: safeIngredients[0]?.id || 0, quantity: 1, totalCost: '' }]), [error, setError] = useState(''), [done, setDone] = useState('');
+  const [date, setDate] = useState(today()), [supplier, setSupplier] = useState('Pasar'), [lines, setLines] = useState<PurchaseLine[]>([{ ingredientId: 0, quantity: 1, totalCost: '' }]), [error, setError] = useState(''), [done, setDone] = useState('');
   const mutation = useRecordPurchase(), refresh = useRefresh();
   const total = lines.reduce((sum, l) => sum + (Number(l.totalCost) || 0), 0);
   const patch = (index: number, key: keyof PurchaseLine, value: number | '') => setLines((prev) => prev.map((l, i) => i === index ? { ...l, [key]: value } : l));
-  const submit = (e: React.FormEvent) => { e.preventDefault(); setError(''); setDone(''); mutation.mutate({ data: { date, supplierType: supplier, items: lines.filter((l) => l.ingredientId && l.quantity > 0).map((l) => ({ ingredientId: l.ingredientId, quantity: Number(l.quantity), totalCost: Number(l.totalCost || 0) })) } }, { onSuccess: (p) => { refresh(); setUnsavedChanges(false); setDone(`Belanja ${money(p.totalCost)} berhasil dicatat.`); setLines([{ ingredientId: safeIngredients[0]?.id || 0, quantity: 1, totalCost: '' }]); }, onError: (x) => setError(errText(x)) }); };
+  const submit = (e: React.FormEvent) => { e.preventDefault(); if (readOnly || mutation.isPending || lines.some(l => !l.ingredientId || l.quantity <= 0 || l.totalCost === '')) return; if (lines.some(l => l.totalCost === 0) && !window.confirm('Ada bahan dengan total biaya Rp0. Lanjut hanya jika bahan memang tidak berbiaya. Tetap simpan?')) return; setError(''); setDone(''); mutation.mutate({ data: { date, supplierType: supplier, items: lines.map((l) => ({ ingredientId: l.ingredientId, quantity: l.quantity, totalCost: Number(l.totalCost) })) } }, { onSuccess: (p) => { refresh(); setUnsavedChanges(false); setDone(`Belanja ${money(p.totalCost)} berhasil dicatat.`); setLines([{ ingredientId: 0, quantity: 1, totalCost: '' }]); }, onError: (x) => setError(errText(x)) }); };
   return <><PageHeading kicker="PEMBELIAN BAHAN" title="Catat Belanja" note="Satu catatan untuk semua bahan yang dibeli hari ini." />
     <div className="entry-layout"><Card className="entry-card"><div className="card-heading"><div><span className="eyebrow">DETAIL BELANJA</span><h2>Belanja bahan</h2></div></div><form onSubmit={submit} className="form-stack" onInput={() => setUnsavedChanges(true)} onChange={() => setUnsavedChanges(true)}><div className="form-row"><Field label="Tanggal"><FieldInput disabled={readOnly} type="date" required value={date} max={today()} onChange={(e) => setDate(e.target.value)} /></Field><Field label="Asal belanja"><FieldSelect className="input select purchase-source-select" disabled={readOnly} value={supplier} onChange={(e) => setSupplier(e.target.value)}><option>Pasar</option><option>Toko</option><option>Grosir</option><option>Lainnya</option></FieldSelect></Field></div>
       <div className="line-head"><b>Daftar bahan</b><span>Jumlah & biaya total</span></div>
-      {lines.map((l, idx) => <div className="purchase-line" key={idx}><Field label="Bahan"><FieldSelect disabled={readOnly} required value={l.ingredientId || ''} onChange={(e) => patch(idx, 'ingredientId', Number(e.target.value))}><option value="" disabled>Pilih bahan</option>{safeIngredients.map((i) => <option key={i.id} value={i.id}>{i.name} ({i.unit})</option>)}</FieldSelect></Field><Field label="Jumlah"><FieldInput disabled={readOnly} required min="0.001" step="any" type="number" value={l.quantity} onChange={(e) => patch(idx, 'quantity', Number(e.target.value))} /></Field><Field label="Total biaya"><FieldInput disabled={readOnly} required min="0" step="100" type="number" value={l.totalCost} onChange={(e) => patch(idx, 'totalCost', e.target.value === '' ? '' : Number(e.target.value))} /></Field><button className="remove-line" type="button" aria-label="Hapus baris" disabled={readOnly || lines.length === 1} onClick={() => setLines(lines.filter((_, i) => i !== idx))}><X size={16} /></button></div>)}
-      <button className="add-line" type="button" disabled={readOnly} onClick={() => setLines([...lines, { ingredientId: safeIngredients[0]?.id || 0, quantity: 1, totalCost: '' }])}><CirclePlus size={16} /> Tambah bahan</button>
+      {lines.map((l, idx) => <div className="purchase-line" key={idx}><Field label="Bahan"><FieldSelect disabled={readOnly} required value={l.ingredientId || ''} onChange={(e) => patch(idx, 'ingredientId', Number(e.target.value))}><option value="" disabled>Pilih bahan</option>{safeIngredients.map((i) => <option key={i.id} value={i.id}>{i.name} ({i.unit})</option>)}</FieldSelect></Field><Field label="Jumlah"><FieldInput disabled={readOnly} required min="0.001" step="any" type="number" value={l.quantity} onChange={(e) => patch(idx, 'quantity', Number(e.target.value))} /></Field><Field label="Total biaya" hint="Isi total harga pada nota untuk jumlah di baris ini."><FieldInput disabled={readOnly} required min="0" step="1" type="number" value={l.totalCost} onChange={(e) => patch(idx, 'totalCost', e.target.value === '' ? '' : Number(e.target.value))} /></Field><button className="remove-line" type="button" aria-label="Hapus baris" disabled={readOnly || lines.length === 1} onClick={() => setLines(lines.filter((_, i) => i !== idx))}><X size={16} /></button></div>)}
+      <button className="add-line" type="button" disabled={readOnly} onClick={() => setLines([...lines, { ingredientId: 0, quantity: 1, totalCost: '' }])}><CirclePlus size={16} /> Tambah bahan</button>
       <FormError text={error} />{done && <div className="success-message"><Check size={16} />{done}</div>}<div className="form-actions purchase-submit"><div><small>Total pengeluaran</small><strong>{money(total)}</strong></div><Button type="submit" disabled={readOnly || mutation.isPending || !safeIngredients.length}>{mutation.isPending ? 'Menyimpan…' : 'Simpan belanja'}</Button></div>
     </form></Card><aside className="side-tip"><div className="tip-symbol"><ShoppingCart size={20} /></div><span className="eyebrow">CATATAN KECIL</span><h3>Masukkan total harga per bahan</h3><p>Jika membeli beberapa bahan sekaligus, pisahkan ke baris masing-masing. Stok dan rata-rata biaya akan diperbarui otomatis.</p><div className="tip-rule" /><span className="tip-foot">Belanja hari ini</span><strong>{money(total)}</strong></aside></div>
   </>;
 }
 
-function SalePage({ state, readOnly = false }: { state: ErpState; readOnly?: boolean }) {
+function SalePage({ state, role }: { state: ErpState; role: UserRole }) {
+  const readOnly = role === 'testing';
   const salesPageSize = 5;
   const safeProducts = state.products || [];
   const [salesPage, setSalesPage] = useState(1);
@@ -668,31 +669,41 @@ function SalePage({ state, readOnly = false }: { state: ErpState; readOnly?: boo
   const salesQuery = useListSales({ startDate: salesStartDate, endDate: salesEndDate, productId: salesProductId === 'all' ? undefined : Number(salesProductId), limit: salesPageSize, offset: (salesPage - 1) * salesPageSize });
   const recentSales = salesQuery.data?.items ?? (state.recentSales || []);
   const salesTotal = salesQuery.data?.pagination.total ?? recentSales.length;
-  const [date, setDate] = useState(today()), [lines, setLines] = useState<{ productId: number; quantity: number | '' }[]>([{ productId: safeProducts.find((product) => product.businessType === 'Makanan')?.id || 0, quantity: '' }]), [error, setError] = useState(''), [done, setDone] = useState(''), [warnings, setWarnings] = useState<string[]>([]);
+  const [date, setDate] = useState(today()), [lines, setLines] = useState<{ productId: number; quantity: number | '' }[]>([{ productId: 0, quantity: '' }]), [error, setError] = useState(''), [done, setDone] = useState(''), [warnings, setWarnings] = useState<string[]>([]);
   const mutation = useRecordSale(), refresh = useRefresh();
   const total = lines.reduce((n, l) => n + (safeProducts.find((p) => p.id === l.productId)?.sellingPrice || 0) * (Number(l.quantity) || 0), 0);
+  const prepQuery = usePreparationReview();
+  const preflight = reviewSale(lines, availableProducts, state.ingredients || [], state.recipes || [], prepQuery.data ?? null);
+  const needsPrepReview = prepQuery.isPending && lines.some(line => Number(line.quantity) > 0 && availableProducts.some(p => p.id === line.productId && p.needsRecipe));
+  const stockBlocked = role !== 'admin' && preflight.shortages.length > 0;
   const pagedSales = recentSales;
   const salesTotalPages = Math.max(1, Math.ceil(salesTotal / salesPageSize));
   useEffect(() => { if (salesPage > salesTotalPages) setSalesPage(salesTotalPages); }, [salesPage, salesTotalPages]);
   useEffect(() => { setSalesPage(1); }, [salesStartDate, salesEndDate, salesProductId]);
   const submit = (e: React.FormEvent) => {
-    e.preventDefault(); setError(''); setDone(''); setWarnings([]);
+    e.preventDefault();
+    if (mutation.isPending || readOnly || stockBlocked || needsPrepReview) return;
+    const reviewItems = [...preflight.shortages, ...preflight.warnings];
+    if (reviewItems.length && !window.confirm('Cek sebelum simpan:\n' + reviewItems.join('\n') + '\n\nTetap simpan penjualan?')) return;
+    setError(''); setDone(''); setWarnings([]);
     mutation.mutate({ data: { date, items: lines.filter((l) => l.productId && Number(l.quantity) > 0).map((l) => ({ productId: l.productId, quantity: Number(l.quantity) })) } }, {
-      onSuccess: (sale) => { refresh(); setUnsavedChanges(false); setDone(`Penjualan ${money(sale.totalRevenue)} berhasil dicatat.`); setWarnings(sale.warnings || []); setLines([{ productId: availableProducts[0]?.id || 0, quantity: '' }]); },
+      onSuccess: (sale) => { refresh(); setUnsavedChanges(false); setDone(`Penjualan ${money(sale.totalRevenue)} berhasil dicatat.`); setWarnings(sale.warnings || []); setLines([{ productId: 0, quantity: '' }]); },
       onError: (x) => setError(errText(x)),
     });
   };
-  return <><PageHeading kicker="PENJUALAN HARIAN" title="Catat Penjualan" note="Simpan transaksi meski stok kurang; periksa warning untuk bahan atau produk yang perlu diisi." />
+  return <><PageHeading kicker="PENJUALAN HARIAN" title="Catat Penjualan" note="Cek stok, resep, dan biaya pokok sebelum menyimpan transaksi." />
     <div className="entry-layout"><Card className="entry-card"><div className="card-heading"><div><span className="eyebrow">TRANSAKSI BARU</span><h2>Penjualan</h2></div></div><form onSubmit={submit} className="form-stack" onInput={() => setUnsavedChanges(true)} onChange={() => setUnsavedChanges(true)}>
-      <div><span className="mb-2 block text-xs font-semibold text-gray-600">Kategori penjualan</span><div className="flex flex-wrap gap-2" role="group" aria-label="Kategori penjualan">{(['Makanan', 'Parfum'] as const).map((category) => <button key={category} disabled={readOnly} type="button" aria-pressed={kategoriPenjualan === category} className={`category-pill ${kategoriPenjualan === category ? 'is-active' : ''}`} onClick={() => { setKategoriPenjualan(category); setLines([{ productId: safeProducts.find((product) => product.businessType === category)?.id || 0, quantity: '' }]); setError(''); setDone(''); setWarnings([]); }}>{category}</button>)}</div></div>
+      <div><span className="mb-2 block text-xs font-semibold text-gray-600">Kategori penjualan</span><div className="flex flex-wrap gap-2" role="group" aria-label="Kategori penjualan">{(['Makanan', 'Parfum'] as const).map((category) => <button key={category} disabled={readOnly} type="button" aria-pressed={kategoriPenjualan === category} className={`category-pill ${kategoriPenjualan === category ? 'is-active' : ''}`} onClick={() => { setKategoriPenjualan(category); setLines([{ productId: 0, quantity: '' }]); setError(''); setDone(''); setWarnings([]); }}>{category}</button>)}</div></div>
       <Field label="Tanggal"><FieldInput disabled={readOnly} type="date" required value={date} max={today()} onChange={(e) => setDate(e.target.value)} /></Field><div className="line-head"><b>Produk terjual</b><span>Harga mengikuti daftar produk</span></div>
       {lines.map((l, idx) => <div className="sale-line" key={idx}><Field label="Produk"><FieldSelect disabled={readOnly} required value={l.productId || ''} onChange={(e) => setLines(lines.map((item, i) => i === idx ? { ...item, productId: Number(e.target.value) } : item))}><option value="" disabled>Pilih produk</option>{availableProducts.map((p) => <option value={p.id} key={p.id}>{p.name} • {money(p.sellingPrice)}{p.needsRecipe ? ' • olahan' : ` • stok ${p.stock}`}</option>)}</FieldSelect></Field><Field label="Jumlah"><FieldInput disabled={readOnly} required type="number" min="1" step="1" value={l.quantity} onChange={(e) => setLines(lines.map((item, i) => i === idx ? { ...item, quantity: e.target.value === '' ? '' : Number(e.target.value) } : item))} /></Field><button className="remove-line" type="button" disabled={readOnly || lines.length === 1} aria-label="Hapus produk" onClick={() => setLines(lines.filter((_, i) => i !== idx))}><X size={16} /></button></div>)}
-      <button className="add-line" type="button" disabled={readOnly || !availableProducts.length} onClick={() => setLines([...lines, { productId: availableProducts[0]?.id || 0, quantity: '' }])}><CirclePlus size={16} /> Tambah produk</button>
+      <button className="add-line" type="button" disabled={readOnly || !availableProducts.length} onClick={() => setLines([...lines, { productId: 0, quantity: '' }])}><CirclePlus size={16} /> Tambah produk</button>
       {!availableProducts.length && <p className="text-sm text-gray-500">Belum ada produk kategori {kategoriPenjualan}. Tambahkan produk melalui menu Produk & Resep.</p>}
+      {needsPrepReview && <p role="status">Memeriksa data prep…</p>}
+      {!needsPrepReview && (preflight.shortages.length > 0 || preflight.warnings.length > 0) && <div className="warning-panel" role="status"><AlertCircle size={18} /><div><b>Periksa sebelum menyimpan</b><ul>{[...preflight.shortages, ...preflight.warnings].map(item => <li key={item}>{item}</li>)}</ul>{preflight.shortages.length > 0 && <p>{stockBlocked ? 'Stok kurang. Hanya admin yang bisa melanjutkan transaksi stok negatif.' : 'Melanjutkan akan membuat stok negatif. Konfirmasi diperlukan.'}</p>}</div></div>}
       {error && <div className="form-error"><AlertCircle size={16} /><span>{error}</span></div>}{done && <div className="success-message"><Check size={16} />{done}</div>}
       {warnings.length > 0 && <div className="warning-panel" role="alert"><AlertCircle size={18} /><div><b>Transaksi tersimpan dengan catatan stok</b><ul>{warnings.map((warning, index) => <li key={`${index}-${warning}`}>{warning}</li>)}</ul></div></div>}
-      <div className="form-actions purchase-submit"><div><small>Perkiraan penjualan</small><strong>{money(total)}</strong></div><Button type="submit" disabled={readOnly || mutation.isPending || !availableProducts.length}>{mutation.isPending ? 'Menyimpan…' : 'Simpan penjualan'}</Button></div>
-    </form></Card><aside className="side-tip"><div className="tip-symbol peach"><ReceiptText size={20} /></div><span className="eyebrow">SEBELUM MENYIMPAN</span><h3>Stok kurang tidak menghentikan transaksi</h3><p>Resep kosong atau stok minus akan ditampilkan sebagai warning setelah penjualan berhasil dicatat. Periksa dan sesuaikan stok secara berkala.</p><Link href="/produk" className="inline-link">Cek produk & resep <ArrowRight size={15} /></Link></aside></div>
+      <div className="form-actions purchase-submit"><div><small>Perkiraan penjualan</small><strong>{money(total)}</strong></div><Button type="submit" disabled={readOnly || mutation.isPending || !availableProducts.length || stockBlocked || needsPrepReview}>{mutation.isPending ? 'Menyimpan…' : 'Simpan penjualan'}</Button></div>
+    </form></Card><aside className="side-tip"><div className="tip-symbol peach"><ReceiptText size={20} /></div><span className="eyebrow">SEBELUM MENYIMPAN</span><h3>Cek stok dan HPP</h3><p>Hanya admin yang bisa menyimpan transaksi yang membuat stok negatif. Resep atau biaya yang belum lengkap bisa membuat HPP dan laba tercatat tidak akurat.</p><Link href="/produk" className="inline-link">Cek produk & resep <ArrowRight size={15} /></Link></aside></div>
     <Card className="table-card sales-history"><div className="card-heading"><div><span className="eyebrow">RIWAYAT TRANSAKSI</span><h2>Penjualan terakhir</h2></div><span className="result-count">{salesTotal} transaksi</span></div>
       <div className="history-filter-bar">
         <Field label="Dari tanggal"><FieldInput aria-label="Filter penjualan dari tanggal" type="date" value={salesStartDate} max={salesEndDate} onChange={(event) => setSalesStartDate(event.target.value)} /></Field>
@@ -834,7 +845,21 @@ type PrepProductLine = { productId: number; productName: string; qtyRequired: nu
 type PrepBatch = { id: number; batchNumber: string; date: string; targetQty: number; actualQty: number; totalCost: number; unitCost: number; yieldPercentage: number; status: string };
 type Prep = { id: number; name: string; unit: string; yieldQty: number; stock: number; averageCost: number; active: boolean; recipe: PrepRecipeLine[]; products: PrepProductLine[]; batches: PrepBatch[] };
 
+const prepReviewQueryKey = ['preparation-review'];
+const usePreparationReview = () => useQuery({
+  queryKey: prepReviewQueryKey,
+  queryFn: async (): Promise<Prep[]> => {
+    const response = await fetch('/api/erp/preparations', { headers: authHeaders(), cache: 'no-store' });
+    if (!response.ok) throw new Error('Data prep belum bisa diperiksa.');
+    const data: unknown = await response.json();
+    if (!Array.isArray(data)) throw new Error('Data prep tidak valid.');
+    return data;
+  },
+  retry: false,
+});
+
 function PrepPage({ readOnly = false }: { readOnly?: boolean }) {
+  const queryClient = useQueryClient();
   const prepPageSize = 6;
   const batchPageSize = 5;
   const stateQuery = useGetErpState();
@@ -873,6 +898,7 @@ function PrepPage({ readOnly = false }: { readOnly?: boolean }) {
       const r = await fetch('/api/erp/preparations', { headers: authHeaders() });
       const data = await r.json().catch(() => []);
       if (!r.ok) throw new Error(data.error || 'Gagal memuat data prep.');
+      void queryClient.invalidateQueries({ queryKey: prepReviewQueryKey });
       setPreps(data);
       setSelectedPrep((current) => current && data.some((item: Prep) => item.id === current) ? current : null);
     } catch (e) {
@@ -880,7 +906,7 @@ function PrepPage({ readOnly = false }: { readOnly?: boolean }) {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [queryClient]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -1005,8 +1031,11 @@ function PrepPage({ readOnly = false }: { readOnly?: boolean }) {
     } finally { setSavingRecipe(false); }
   };
 
+  const [savingBatch, setSavingBatch] = useState(false);
   const produce = async () => {
-    if (readOnly || !prep) return;
+    if (readOnly || !prep || !prep.recipe.length || savingBatch) return;
+    setError('');
+    setSavingBatch(true);
     try {
       const r = await fetch('/api/erp/preparations/' + prep.id + '/batches', {
         method: 'POST',
@@ -1026,7 +1055,7 @@ function PrepPage({ readOnly = false }: { readOnly?: boolean }) {
       await load();
     } catch (e) {
       setError(errText(e));
-    }
+    } finally { setSavingBatch(false); }
   };
 
   const loadProductPrep = async (id: string) => {
@@ -1141,7 +1170,7 @@ function PrepPage({ readOnly = false }: { readOnly?: boolean }) {
         </div>
 
         {prepDetailTab === 'overview' && <div id="prep-panel-overview" aria-labelledby="prep-tab-overview" className="prep-detail-tab-panel" role="tabpanel">
-          <div className="prep-modal-metrics"><div><span>Stok tersedia</span><strong>{prep.stock} {prep.unit}</strong></div><div><span>Hasil standar</span><strong>{prep.yieldQty} {prep.unit}</strong></div><div><span>HPP terakhir</span><strong>{money(prep.averageCost)}/{prep.unit}</strong></div><div><span>Komponen resep</span><strong>{prep.recipe.length} bahan</strong></div></div>
+          <div className="prep-modal-metrics"><div><span>Stok tersedia</span><strong>{prep.stock} {prep.unit}</strong></div><div><span>Hasil standar</span><strong>{prep.yieldQty} {prep.unit}</strong></div><div><span>HPP terakhir</span><strong>{prep.averageCost > 0 ? `${money(prep.averageCost)}/${prep.unit}` : 'Belum tercatat'}</strong></div><div><span>Komponen resep</span><strong>{prep.recipe.length} bahan</strong></div></div>
           <div className="prep-overview-note"><CookingPot size={18} /><div><b>{prep.name}</b><p>Gunakan tab Tambah stok untuk mencatat hasil produksi. Bahan baku dan HPP diperbarui otomatis.</p></div></div>
           {prep.products.length > 0 && <div className="prep-used-by"><span className="eyebrow">DIPAKAI PRODUK</span><div>{prep.products.map((item) => <span key={item.productId}>{item.productName}</span>)}</div></div>}
         </div>}
@@ -1168,19 +1197,19 @@ function PrepPage({ readOnly = false }: { readOnly?: boolean }) {
             <div className="prep-production-summary">
               <div><span>Prep yang dibuat</span><strong>{prep.name}</strong></div>
               <div><span>Hasil standar</span><strong>{prep.yieldQty} {prep.unit}</strong></div>
-              <div><span>HPP terakhir</span><strong>{money(prep.averageCost)}/{prep.unit}</strong></div>
+              <div><span>HPP terakhir</span><strong>{prep.averageCost > 0 ? `${money(prep.averageCost)}/${prep.unit}` : 'Belum tercatat'}</strong></div>
             </div>
             <div className="prep-production-form">
               <Field label="Tanggal produksi"><FieldInput disabled={readOnly} type="date" value={batchDate} max={today()} onChange={(e) => { setBatchDate(e.target.value); setPrepDetailDirty(true); setUnsavedChanges(true); }} /></Field>
               <Field label="Target hasil"><FieldInput disabled={readOnly} type="number" min="0.001" step="0.001" value={targetQty} onChange={(e) => { setTargetQty(e.target.value); setPrepDetailDirty(true); setUnsavedChanges(true); }} placeholder={String(prep.yieldQty)} /></Field>
               <Field label="Hasil jadi"><FieldInput disabled={readOnly} type="number" min="0.001" step="0.001" value={actualQty} onChange={(e) => { setActualQty(e.target.value); setPrepDetailDirty(true); setUnsavedChanges(true); }} placeholder={prep.unit} /></Field>
-              {!readOnly && <button className="button button-primary production-submit" type="button" disabled={!Number(targetQty) || !Number(actualQty)} onClick={() => void produce()}><CookingPot size={15} /> Catat produksi</button>}
+              {!readOnly && <button className="button button-primary production-submit" type="button" disabled={!prep.recipe.length || savingBatch || !(Number(targetQty) > 0) || !(Number(actualQty) > 0)} onClick={() => void produce()}><CookingPot size={15} /> {savingBatch ? 'Mencatat…' : 'Catat produksi'}</button>}
             </div>
             {productionYield !== null && <div className={'prep-yield-preview ' + (productionYield < 100 ? 'is-below' : 'is-above')}>
               <div><span>Yield batch</span><strong>{productionYield.toFixed(1)}%</strong></div>
               <small>{Number(actualQty) < Number(targetQty) ? 'Ada susut ' + Math.abs(Number(targetQty) - Number(actualQty)).toFixed(3) + ' ' + prep.unit : Number(actualQty) > Number(targetQty) ? 'Hasil lebih ' + Math.abs(Number(actualQty) - Number(targetQty)).toFixed(3) + ' ' + prep.unit : 'Hasil sesuai target.'}</small>
             </div>}
-            <div className="prep-production-note"><AlertCircle size={15} /><span>Pastikan resep sudah disimpan. Sistem akan mengurangi bahan baku dan menambah stok sebesar hasil jadi.</span></div>
+            <div className="prep-production-note"><AlertCircle size={15} /><span>{prep.recipe.length ? 'Sistem mengurangi bahan baku dan menambah stok sebesar hasil jadi.' : 'Isi dan simpan resep di tab Resep sebelum mencatat produksi.'}</span></div>
             <FormError text={error} />
           </div>}
 
@@ -1195,7 +1224,7 @@ function PrepPage({ readOnly = false }: { readOnly?: boolean }) {
     <Card className="prep-product-card">
       <div className="prep-product-header">
         <div>
-          <span className="eyebrow">PAKAIAN PER MENU</span>
+          <span className="eyebrow">PEMAKAIAN PER MENU</span>
           <h2>Atur prep untuk produk jualan</h2>
           <p>Tentukan prep yang ikut terpakai setiap kali menu terjual. Pemakaian otomatis mengurangi stok prep dan masuk ke HPP.</p>
         </div>
@@ -1255,6 +1284,17 @@ function FnbControlPage({ readOnly = false }: { readOnly?: boolean }) {
   const [menuPage,setMenuPage]=useState(1);
   const [recipeVariancePage,setRecipeVariancePage]=useState(1);
   const [stockVariancePage,setStockVariancePage]=useState(1);
+  const refresh=useRefresh();
+  const [wasteDate,setWasteDate]=useState(today());
+  const [expenseDate,setExpenseDate]=useState(today());
+  const [wasteBusy,setWasteBusy]=useState(false);
+  const [expenseBusy,setExpenseBusy]=useState(false);
+  const wasteLock=useRef(false), expenseLock=useRef(false);
+  const reportRequest=useRef(0);
+  const [wasteFeedback,setWasteFeedback]=useState('');
+  const [expenseFeedback,setExpenseFeedback]=useState('');
+  const [wasteSubmitError,setWasteSubmitError]=useState('');
+  const [expenseSubmitError,setExpenseSubmitError]=useState('');
   const [wasteType,setWasteType]=useState<'ingredient'|'preparation'>('ingredient');
   const [wasteItem,setWasteItem]=useState('');
   const [wasteQty,setWasteQty]=useState('');
@@ -1266,54 +1306,61 @@ function FnbControlPage({ readOnly = false }: { readOnly?: boolean }) {
   const [error,setError]=useState('');
 
   const load=useCallback(async()=>{
+    const request=++reportRequest.current;
     try{
       setReportLoading(true);
       setError('');
       const r=await fetch(`/api/erp/fnb-report?startDate=${startDate}&endDate=${endDate}`,{headers:authHeaders()});
       const d=await r.json().catch(()=>({}));
       if(!r.ok)throw new Error(d.error||'Gagal memuat laporan F&B.');
+      if(request!==reportRequest.current) return;
       setReport(d);
       setMenuPage(1); setRecipeVariancePage(1); setStockVariancePage(1);
-    }catch(e){setError(errText(e));}
-    finally{setReportLoading(false);}
+    }catch(e){if(request===reportRequest.current){setReport(null);setError(errText(e));}}
+    finally{if(request===reportRequest.current)setReportLoading(false);}
   },[startDate,endDate]);
 
   useEffect(()=>{void load();},[load]);
 
   const ingredients=stateQuery.data?.ingredients.filter(x=>x.active !== false && x.stockType==='Makanan')??[];
-  const prepQuery=useState<Prep[]>([]);
-  const preps=prepQuery[0];
-  const setPreps=prepQuery[1];
-
-  useEffect(()=>{
-    void fetch('/api/erp/preparations',{headers:authHeaders()})
-      .then(r=>r.json())
-      .then(d=>setPreps(Array.isArray(d)?d:[]))
-      .catch(()=>{});
-  },[]);
-
+  const prepQuery=usePreparationReview();
+  const preps=(prepQuery.data??[]).filter(x=>x.active);
   const items=wasteType==='ingredient'?ingredients:preps;
+  const selectedWaste=items.find(item=>String(item.id)===wasteItem);
+  const maxWaste=selectedWaste ? Math.max(0,selectedWaste.stock) : 0;
+  const tooMuchWaste=Boolean(selectedWaste && Number(wasteQty)>maxWaste);
+  const validDate=(date:string)=>/^\d{4}-\d{2}-\d{2}$/.test(date)&&date<=today();
+  const validWaste=Boolean(selectedWaste && validDate(wasteDate) && Number(wasteQty)>0 && !tooMuchWaste && wasteReason.trim());
+  const validExpense=Boolean(validDate(expenseDate) && expenseCategory.trim() && expenseDescription.trim() && Number(expenseAmount)>0);
 
   const addWaste=async()=>{
+    if(readOnly||wasteLock.current||!validWaste) return;
+    wasteLock.current=true;setWasteBusy(true);setWasteFeedback('');setWasteSubmitError('');
     try{
       const r=await fetch('/api/erp/waste',{method:'POST',headers:{...authHeaders(),'Content-Type':'application/json'},body:JSON.stringify({
-        date:endDate,itemType:wasteType,itemId:Number(wasteItem),quantity:Number(wasteQty),reason:wasteReason
+        date:wasteDate,itemType:wasteType,itemId:Number(wasteItem),quantity:Number(wasteQty),reason:wasteReason.trim()
       })});
       const d=await r.json().catch(()=>({}));
       if(!r.ok)throw new Error(d.error||'Gagal mencatat waste.');
-      setWasteQty(''); setWasteItem(''); await load();
-    }catch(e){setError(errText(e));}
+      setWasteFeedback(`Waste dicatat untuk ${dateLabel(wasteDate)}.`);
+      setWasteQty('');setWasteItem('');refresh();await load();
+    }catch(e){setWasteSubmitError(errText(e));refresh();}
+    finally{wasteLock.current=false;setWasteBusy(false);}
   };
 
   const addExpense=async()=>{
+    if(readOnly||expenseLock.current||!validExpense) return;
+    expenseLock.current=true;setExpenseBusy(true);setExpenseFeedback('');setExpenseSubmitError('');
     try{
       const r=await fetch('/api/erp/expenses',{method:'POST',headers:{...authHeaders(),'Content-Type':'application/json'},body:JSON.stringify({
-        date:endDate,category:expenseCategory,description:expenseDescription,amount:Number(expenseAmount),businessType:expenseBusinessType
+        date:expenseDate,category:expenseCategory.trim(),description:expenseDescription.trim(),amount:Number(expenseAmount),businessType:expenseBusinessType
       })});
       const d=await r.json().catch(()=>({}));
       if(!r.ok)throw new Error(d.error||'Gagal mencatat biaya.');
-      setExpenseDescription(''); setExpenseAmount(''); await load();
-    }catch(e){setError(errText(e));}
+      setExpenseFeedback(`Pengeluaran dicatat untuk ${dateLabel(expenseDate)}.`);
+      setExpenseDescription('');setExpenseAmount('');await load();
+    }catch(e){setExpenseSubmitError(errText(e));}
+    finally{expenseLock.current=false;setExpenseBusy(false);}
   };
 
   const recordedFc=Number(report?.recordedFoodCostPercentage)||0;
@@ -1406,30 +1453,38 @@ function FnbControlPage({ readOnly = false }: { readOnly?: boolean }) {
         </tr>)}</tbody></table></div><PaginationControls page={stockVariancePage} totalItems={stockVariance.length} pageSize={fnbPageSize} onPageChange={setStockVariancePage} label="hasil opname" /></> : <Empty title="Belum ada hasil opname pada periode ini" text="Hasil opname akan tampil sesuai tanggal adjustment." />}
       </Card>
 
+    </>}
       <div className="fnb-action-grid">
         <Card className="fnb-action-card">
           <div className="fnb-action-head"><div className="fnb-action-icon"><Trash2 size={17}/></div><div><span className="eyebrow">WASTE</span><h2>Catat yang terbuang</h2><p>Bahan atau prep yang sudah tidak bisa digunakan.</p></div></div>
           <div className="fnb-form-grid">
-            <Field label="Jenis"><select disabled={readOnly} className="input" value={wasteType} onChange={e=>{setWasteType(e.target.value as any);setWasteItem('')}}><option value="ingredient">Bahan</option><option value="preparation">Prep</option></select></Field>
-            <Field label="Item"><select disabled={readOnly} className="input" value={wasteItem} onChange={e=>setWasteItem(e.target.value)}><option value="">Pilih item...</option>{items.map((x:any)=><option key={x.id} value={x.id}>{x.name} ({x.unit})</option>)}</select></Field>
-            <Field label="Jumlah"><FieldInput type="number" min="0.001" step="0.001" value={wasteQty} onChange={e=>setWasteQty(e.target.value)} placeholder="0" /></Field>
-            <Field label="Alasan"><FieldInput disabled={readOnly} value={wasteReason} onChange={e=>setWasteReason(e.target.value)} /></Field>
+            <Field label="Tanggal waste"><FieldInput required type="date" max={today()} disabled={readOnly||wasteBusy} value={wasteDate} onChange={e=>setWasteDate(e.target.value)} /></Field>
+            <Field label="Jenis"><select disabled={readOnly||wasteBusy} className="input" value={wasteType} onChange={e=>{setWasteType(e.target.value as 'ingredient'|'preparation');setWasteItem('')}}><option value="ingredient">Bahan</option><option value="preparation">Prep</option></select></Field>
+            <Field label="Item"><select aria-label="Item waste" disabled={readOnly||wasteBusy} className="input" value={wasteItem} onChange={e=>setWasteItem(e.target.value)}><option value="">Pilih item...</option>{items.map(x=><option key={x.id} value={x.id}>{x.name} ({x.unit})</option>)}</select></Field>
+            <Field label="Jumlah"><FieldInput disabled={readOnly||wasteBusy} type="number" min="0.001" max={selectedWaste ? maxWaste : undefined} step="0.001" value={wasteQty} onChange={e=>setWasteQty(e.target.value)} placeholder="0" /></Field>
+            <Field label="Alasan"><FieldInput disabled={readOnly||wasteBusy} value={wasteReason} onChange={e=>setWasteReason(e.target.value)} /></Field>
           </div>
-          <button disabled={readOnly} className="button button-primary fnb-action-button" type="button" onClick={()=>void addWaste()}><Trash2 size={15}/> Catat waste</button>
+          {selectedWaste && <p className="helper-text">Stok tersedia: {maxWaste} {selectedWaste.unit}</p>}
+          {tooMuchWaste && <FormError text="Jumlah waste melebihi stok yang tersedia." />}
+          <FormError text={wasteSubmitError} />
+          {wasteFeedback && <p className="success-message" role="status">{wasteFeedback}</p>}
+          <button disabled={readOnly||wasteBusy||!validWaste} className="button button-primary fnb-action-button" type="button" onClick={()=>void addWaste()}><Trash2 size={15}/> {wasteBusy ? 'Mencatat…' : 'Catat waste'}</button>
         </Card>
 
         <Card className="fnb-action-card">
           <div className="fnb-action-head"><div className="fnb-action-icon"><ReceiptText size={17}/></div><div><span className="eyebrow">BIAYA USAHA</span><h2>Catat pengeluaran</h2><p>Gas, listrik, air, transport, dan biaya di luar bahan.</p></div></div>
           <div className="fnb-form-grid">
-            <Field label="Untuk lini"><select disabled={readOnly} className="input" value={expenseBusinessType} onChange={e=>setExpenseBusinessType(e.target.value as 'Makanan'|'Parfum'|'Bersama')}><option value="Makanan">F&amp;B</option><option value="Parfum">Parfum</option><option value="Bersama">Bersama</option></select></Field>
-            <Field label="Kategori"><FieldInput disabled={readOnly} value={expenseCategory} onChange={e=>setExpenseCategory(e.target.value)} placeholder="Gas, listrik, air..." /></Field>
-            <Field label="Keterangan"><FieldInput disabled={readOnly} value={expenseDescription} onChange={e=>setExpenseDescription(e.target.value)} placeholder="Contoh: isi ulang gas" /></Field>
-            <Field label="Nominal"><FieldInput disabled={readOnly} type="number" min="1" value={expenseAmount} onChange={e=>setExpenseAmount(e.target.value)} placeholder="0" /></Field>
+            <Field label="Tanggal pengeluaran"><FieldInput required type="date" max={today()} disabled={readOnly||expenseBusy} value={expenseDate} onChange={e=>setExpenseDate(e.target.value)} /></Field>
+            <Field label="Untuk lini"><select disabled={readOnly||expenseBusy} className="input" value={expenseBusinessType} onChange={e=>setExpenseBusinessType(e.target.value as 'Makanan'|'Parfum'|'Bersama')}><option value="Makanan">F&amp;B</option><option value="Parfum">Parfum</option><option value="Bersama">Bersama</option></select></Field>
+            <Field label="Kategori"><FieldInput disabled={readOnly||expenseBusy} value={expenseCategory} onChange={e=>setExpenseCategory(e.target.value)} placeholder="Gas, listrik, air..." /></Field>
+            <Field label="Keterangan"><FieldInput disabled={readOnly||expenseBusy} value={expenseDescription} onChange={e=>setExpenseDescription(e.target.value)} placeholder="Contoh: isi ulang gas" /></Field>
+            <Field label="Nominal"><FieldInput disabled={readOnly||expenseBusy} type="number" min="1" value={expenseAmount} onChange={e=>setExpenseAmount(e.target.value)} placeholder="0" /></Field>
           </div>
-          <button disabled={readOnly} className="button button-primary fnb-action-button" type="button" onClick={()=>void addExpense()}><ReceiptText size={15}/> Simpan pengeluaran</button>
+          <FormError text={expenseSubmitError} />
+          {expenseFeedback && <p className="success-message" role="status">{expenseFeedback}</p>}
+          <button disabled={readOnly||expenseBusy||!validExpense} className="button button-primary fnb-action-button" type="button" onClick={()=>void addExpense()}><ReceiptText size={15}/> {expenseBusy ? 'Menyimpan…' : 'Simpan pengeluaran'}</button>
         </Card>
       </div>
-    </>}
   </div>;
 }
 
@@ -1456,7 +1511,7 @@ function AppContent({ onLogout, user }: { onLogout: () => void; user: AppUser })
     <Route path="/produk/makanan">{statePage(<ProductPage state={shared} businessType="Makanan" readOnly={user.role === 'testing'} />)}</Route>
     <Route path="/produk/parfum">{statePage(<ProductPage state={shared} businessType="Parfum" readOnly={user.role === 'testing'} />)}</Route>
     <Route path="/belanja">{statePage(<PurchasePage ingredients={shared.ingredients} readOnly={user.role === 'testing'} />)}</Route>
-    <Route path="/penjualan">{statePage(<SalePage state={shared} readOnly={user.role === 'testing'} />)}</Route>
+    <Route path="/penjualan">{statePage(<SalePage state={shared} role={user.role} />)}</Route>
     <Route path="/prep">{statePage(<PrepPage readOnly={user.role === 'testing'} />)}</Route>
     <Route path="/kontrol-fnb">{statePage(<FnbControlPage readOnly={user.role === 'testing'} />)}</Route>
     <Route path="/opname">{statePage(<StockCountPage ingredients={shared.ingredients} readOnly={user.role === 'testing'} />)}</Route>

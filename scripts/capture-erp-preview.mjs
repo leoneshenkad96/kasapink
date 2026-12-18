@@ -1,9 +1,9 @@
-import { chromium } from 'playwright';
+import { chromium } from '@playwright/test';
 import { mkdir } from 'node:fs/promises';
 const url=process.env.QA_URL;
 if(!url || !/^https?:\/\//.test(url))throw Error('QA_URL must be a URL');
 await mkdir('qa-screenshots',{recursive:true});
-const browser=await chromium.launch({headless:true});
+const browser=await chromium.launch({headless:true, ...(process.env.E2E_BROWSER_EXECUTABLE ? {executablePath:process.env.E2E_BROWSER_EXECUTABLE} : {})});
 let failures=0;
 for(const [label,width,height] of [['desktop',1440,900],['tablet',768,1024],['mobile',390,844]]){
  const page=await browser.newPage({viewport:{width,height},deviceScaleFactor:1});
